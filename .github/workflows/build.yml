@@ -28,10 +28,6 @@ jobs:
           mkdir out
           cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /I sdk\include src\ue.cpp src\CareerTitleColors.cpp /Fo:out\ /Fe:out\CareerTitleColors.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib
 
-      - name: Patch for BakkesMod
-        shell: cmd
-        run: sdk\bakkesmod-patch.exe out\CareerTitleColors.dll
-
       - name: Package
         shell: pwsh
         run: |
