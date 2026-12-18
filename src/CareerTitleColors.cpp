@@ -1,6 +1,8 @@
 // Career Title Colors - see CareerTitleColors.h.
 // Each quarter second while a HUD is drawn, every scoreboard row (GFxData_PRI_TA) whose title text contains a listed
 // match gets that rule's text and glow colour, through the row's data store (SetIntValue), the way the game sets them.
+// The text: the hub writes it into the scoreboard's display only (the row's own XPTitle stays empty), so it is read from
+// the hub's titles.txt in the same folder, by player: "@you" for the local player, else the name in a-z 0-9.
 #include "CareerTitleColors.h"
 #include <fstream>
 #include <sstream>
@@ -8,7 +10,7 @@
 #include <cwctype>
 #include <windows.h>
 
-BAKKESMOD_PLUGIN(CareerTitleColors, "Career Title Colors", "1.0.0", PLUGINTYPE_FREEPLAY)
+BAKKESMOD_PLUGIN(CareerTitleColors, "Career Title Colors", "1.0.1", PLUGINTYPE_FREEPLAY)
 
 // GFxHUD_TA / GFxData_PRI_TA / GFxDataRow_X / GFxShell_X fields (Rocket League's layouts today)
 constexpr uintptr_t HUD_PRIDATA = 0x470;      // TArray<GFxData_PRI_TA*>
@@ -20,6 +22,8 @@ constexpr uintptr_t PRI_PLAYERNAME = 0x98;    // FString
 constexpr uintptr_t PRI_XPTITLE = 0x118;      // FString
 constexpr uintptr_t PRI_TITLECOLOR = 0x128;   // FColor
 constexpr uintptr_t PRI_TITLEGLOW = 0x12C;    // FColor
+constexpr uintptr_t PRI_FLAGS = 0xF0;         // uint32 bit field
+constexpr uint32_t PRI_LOCALPLAYER = 0x40;    // bLocalPlayer
 constexpr unsigned long long PASS_MS = 250, RULES_MS = 2000;
 
 static std::string narrow(const std::wstring& w) {
@@ -44,6 +48,12 @@ static bool hexColor(std::string s, ue::FColor& out) {
 	out = ue::FColor{ (uint8_t)(v & 0xFF), (uint8_t)((v >> 8) & 0xFF), (uint8_t)((v >> 16) & 0xFF), 255 };
 	return true;
 }
+// the hub's player key: lower case, only a-z and 0-9 (engine/titles.js keyOf)
+static std::wstring keyOf(const std::wstring& name) {
+	std::wstring k;
+	for (wchar_t c : lower(name)) if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) k += c;
+	return k;
+}
 static bool sameColor(const ue::FColor& a, const ue::FColor& b) { return a.R == b.R && a.G == b.G && a.B == b.B; }
 
 void CareerTitleColors::log(const std::string& m) { if (cvarManager) cvarManager->log("[career title colors] " + m); }
@@ -60,7 +70,9 @@ void CareerTitleColors::onLoad() {
 		return;
 	}
 	rulesFile = gameWrapper->GetDataFolder() / "rlcareermode" / "title-colors.txt";
+	titlesFile = gameWrapper->GetDataFolder() / "rlcareermode" / "titles.txt";
 	loadRules(true);
+	loadTitles(true);
 	ready = true;
 
 	gameWrapper->HookEventWithCallerPost<ActorWrapper>("Function TAGame.HUDBase_TA.DrawHUD",
@@ -68,7 +80,7 @@ void CareerTitleColors::onLoad() {
 			const unsigned long long now = GetTickCount64();
 			if (now - lastPass < PASS_MS) return;
 			lastPass = now;
-			if (now - lastRulesCheck > RULES_MS) { lastRulesCheck = now; loadRules(false); }
+			if (now - lastRulesCheck > RULES_MS) { lastRulesCheck = now; loadRules(false); loadTitles(false); }
 			if (!rules.empty() || dumpNext) pass(caller.memory_address, false);
 		});
 	cvarManager->registerNotifier("titlecolors_reload", [this](std::vector<std::string>) { loadRules(true); }, "Read title-colors.txt again", PERMISSION_ALL);
@@ -107,6 +119,28 @@ void CareerTitleColors::loadRules(bool force) {
 	log(std::to_string(rules.size()) + " rule(s) read");
 }
 
+// titles.txt (the hub's): "<key>\t<title id>\t<text>" a line; lines starting with // are notes
+void CareerTitleColors::loadTitles(bool force) {
+	std::error_code ec;
+	auto stamp = std::filesystem::last_write_time(titlesFile, ec);
+	if (ec) { titles.clear(); return; }
+	if (!force && stamp == titlesStamp) return;
+	titlesStamp = stamp;
+	std::ifstream in(titlesFile);
+	std::map<std::wstring, std::wstring> next;
+	std::string line;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty() || line.rfind("//", 0) == 0) continue;
+		std::stringstream ss(line);
+		std::string key, id, text;
+		if (!std::getline(ss, key, '\t') || !std::getline(ss, id, '\t')) continue;
+		std::getline(ss, text);
+		next[widen(key)] = widen(text);
+	}
+	titles = std::move(next);
+}
+
 int32_t CareerTitleColors::colorToInt(void* anyObject, const ue::FColor& c, bool& ok) {
 	struct { ue::FColor C; int32_t ReturnValue; } params{ c, 0 };
 	ok = ue::processEvent(anyObject, fnColorToInt, &params);
@@ -143,10 +177,17 @@ void CareerTitleColors::pass(uintptr_t hud, bool verbose) {
 		uintptr_t row = 0;
 		if (!ue::read(reinterpret_cast<uintptr_t>(rows.data) + sizeof(uintptr_t) * i, row) || !row) continue;
 		if (ue::className(reinterpret_cast<void*>(row)) != L"GFxData_PRI_TA") continue;
-		const std::wstring title = ue::readString(row + PRI_XPTITLE), low = lower(title);
+		uint32_t flags = 0;
+		ue::read(row + PRI_FLAGS, flags);
+		const std::wstring name = ue::readString(row + PRI_PLAYERNAME);
+		const std::wstring key = (flags & PRI_LOCALPLAYER) ? L"@you" : keyOf(name);
+		std::wstring title = ue::readString(row + PRI_XPTITLE);
+		auto it = titles.find(key);
+		if (it != titles.end() && !it->second.empty()) title = it->second;
+		const std::wstring low = lower(title);
 		const TitleRule* hit = nullptr;
 		for (const auto& r : rules) if (low.find(r.match) != std::wstring::npos) { hit = &r; break; }
 		const bool done = hit ? colourRow(row, *hit) : false;
-		if (verbose) log(narrow(ue::readString(row + PRI_PLAYERNAME)) + ": \"" + narrow(title) + "\"" + (hit ? (done ? " coloured" : " matched, NOT coloured") : ""));
+		if (verbose) log(narrow(name) + " (" + narrow(key) + "): \"" + narrow(title) + "\"" + (hit ? (done ? " coloured" : " matched, NOT coloured") : ""));
 	}
 }

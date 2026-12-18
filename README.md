@@ -13,7 +13,8 @@ writes, so new coloured titles need no plugin change.
 Grand Slam Champion	#FFB3CF	#E8457A
 ```
 
-A title that contains the first column (upper or lower case) gets the text colour and the glow colour (`#RRGGBB`).
+Each player's title text comes from the hub's `titles.txt` in the same folder (by player: `@you` for you, else the
+name in a-z 0-9). A title that contains the first column (upper or lower case) gets the text colour and the glow colour (`#RRGGBB`).
 The first matching line wins. The file is read again when it changes.
 
 ## Console

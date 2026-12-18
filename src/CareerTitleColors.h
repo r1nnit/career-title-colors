@@ -25,14 +25,16 @@ private:
 	void* fnSetIntValue = nullptr;
 	void* fnColorToInt = nullptr;
 	ue::FName colTitleColor, colTitleGlow;
-	std::filesystem::path rulesFile;
-	std::filesystem::file_time_type rulesStamp{};
+	std::filesystem::path rulesFile, titlesFile;
+	std::filesystem::file_time_type rulesStamp{}, titlesStamp{};
 	std::vector<TitleRule> rules;
+	std::map<std::wstring, std::wstring> titles; // the hub's titles.txt: player key ("@you" or the name, a-z 0-9) -> text
 	unsigned long long lastPass = 0, lastRulesCheck = 0;
 	bool dumpNext = false;
 
 	void log(const std::string& m);
 	void loadRules(bool force);
+	void loadTitles(bool force);
 	void pass(uintptr_t hud, bool verbose);
 	bool colourRow(uintptr_t row, const TitleRule& rule);
 	int32_t colorToInt(void* anyObject, const ue::FColor& c, bool& ok);
