@@ -1,0 +1,51 @@
+name: Build Career Title Colors
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the BakkesMod SDK
+        run: git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git sdk
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build
+        shell: cmd
+        run: |
+          mkdir out
+          cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /I sdk\include src\ue.cpp src\CareerTitleColors.cpp /Fo:out\ /Fe:out\CareerTitleColors.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib
+
+      - name: Patch for BakkesMod
+        shell: cmd
+        run: sdk\bakkesmod-patch.exe out\CareerTitleColors.dll
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item out\CareerTitleColors.dll dist\
+          Copy-Item README.md, LICENSE dist\
+          Compress-Archive -Path dist\* -DestinationPath CareerTitleColors.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CareerTitleColors
+          path: CareerTitleColors.zip
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag }}
+          files: CareerTitleColors.zip
