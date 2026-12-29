@@ -48,7 +48,7 @@ int main(int, char** v) {
   CareerGarage p; auto& g = *p.gameWrapper; g.dir = v[1]; PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i;
   put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); buildCar(); auto cam = make(L"Camera_TA", L"cam");
   p.onLoad(); assert(p.cvarManager->all.find("ready") != std::string::npos);
-  auto run = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.now += 1 / 60.; while (!g.later.empty() && g.later.begin()->first <= g.now) { auto f = g.later.begin()->second; g.later.erase(g.later.begin()); f(&g); } g.hook(CameraWrapper(cam), nullptr, ""); } };
+  auto run = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.now += 1 / 60.; while (!g.later.empty() && g.later.begin()->first <= g.now) { auto f = g.later.begin()->second; g.later.erase(g.later.begin()); f(&g); } g.hook(ActorWrapper(cam), nullptr, ""); } };
   p.cvarManager->cmd["garage_test"]({ "garage_test" }); run(3); assert(FROZEN == 1);
   Vector a = get<POV>(cam, 0x43C).location; run(1); Vector b = get<POV>(cam, 0x43C).location; assert(a.X != b.X); assert(std::abs(std::hypot(b.X - 100, b.Y - 200) - 330) < 1);
   run(4); assert(pngSize > 1000 && worn() == 2); run(6); assert(blue[0] == 4284 && orange[0] == 4284 && blue[1] == 101 && respawns == 1 && worn() == 2);

@@ -85,10 +85,10 @@ void CareerGarage::onLoad() {
 	if (!all) { log("off"); return; }
 	ready = true;
 
-	gameWrapper->HookEventWithCallerPost<CameraWrapper>("Function TAGame.Camera_TA.UpdateCamera",
-		[this](CameraWrapper camera, void*, std::string) {
+	gameWrapper->HookEventWithCallerPost<ActorWrapper>("Function TAGame.Camera_TA.UpdateCamera",
+		[this](ActorWrapper caller, void*, std::string) {
 			const unsigned long long now = GetTickCount64();
-			if (turning) placeCamera(camera);
+			if (turning && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
 			if (skin && now - lastSkin > 200) {
 				// a new car (respawn, another body) comes with fresh materials: put the picture on again
 				lastSkin = now;

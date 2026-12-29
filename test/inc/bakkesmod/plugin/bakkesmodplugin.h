@@ -19,12 +19,13 @@ extern int FROZEN;
 struct PriWrapper : Base { PriWrapper(uintptr_t a) { memory_address = a; } };
 extern uintptr_t PRI;
 struct CarWrapper : Base { CarWrapper(uintptr_t a) { memory_address = a; } Vector GetLocation() { return { 100, 200, 17 }; } void Stop() {} void SetFrozen(unsigned long f) { FROZEN = (int)f; } PriWrapper GetPRI() { return PRI; } };
+struct ActorWrapper : Base { ActorWrapper(uintptr_t a) { memory_address = a; } };
 struct CameraWrapper : Base { CameraWrapper(uintptr_t a) { memory_address = a; } void SetPOV(POV) {} };
 struct GameWrapper;
 struct CVarManagerWrapper { std::map<std::string, std::function<void(std::vector<std::string>)>> cmd; std::string all; void log(const std::string& m) { all += m + "\n"; std::cout << m << "\n"; }
   void registerNotifier(std::string n, std::function<void(std::vector<std::string>)> f, std::string, unsigned char) { cmd[n] = f; } };
 extern uintptr_t CAR; extern bool FREEPLAY;
-struct GameWrapper { std::filesystem::path dir; std::function<void(CameraWrapper, void*, std::string)> hook; std::multimap<double, std::function<void(GameWrapper*)>> later; double now = 0;
+struct GameWrapper { std::filesystem::path dir; std::function<void(ActorWrapper, void*, std::string)> hook; std::multimap<double, std::function<void(GameWrapper*)>> later; double now = 0;
   std::filesystem::path GetDataFolder() { return dir; } bool IsInFreeplay() { return FREEPLAY; } bool IsInOnlineGame() { return false; } CarWrapper GetLocalCar() { return CAR; }
   void Execute(std::function<void(GameWrapper*)> f) { f(this); } void SetTimeout(std::function<void(GameWrapper*)> f, float s) { later.emplace(now + s, f); }
   void Toast(std::string, std::string, std::string, float) {} void UnhookEventPost(std::string) { hook = nullptr; }
