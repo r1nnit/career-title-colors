@@ -1,0 +1,31 @@
+name: Build Career Garage (test)
+
+on:
+  push:
+    branches: [garage-test]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the BakkesMod SDK
+        run: git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git sdk
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build
+        shell: cmd
+        run: |
+          mkdir out
+          cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /I sdk\include src\ue.cpp src\CareerGarage.cpp /Fo:out\ /Fe:out\CareerGarage.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CareerGarage
+          path: out/CareerGarage.dll
