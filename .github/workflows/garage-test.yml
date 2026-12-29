@@ -5,7 +5,7 @@ on:
     branches: [garage-test]
 
 permissions:
-  contents: read
+  contents: write   # the build step below saves the finished DLL on this branch
 
 jobs:
   build:
@@ -25,7 +25,12 @@ jobs:
           mkdir out
           cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /I sdk\include src\ue.cpp src\CareerGarage.cpp /Fo:out\ /Fe:out\CareerGarage.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CareerGarage
-          path: out/CareerGarage.dll
+      - name: Save the DLL on this branch
+        shell: bash
+        run: |
+          mkdir -p build && cp out/CareerGarage.dll build/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f build/CareerGarage.dll
+          git diff --cached --quiet || git commit -m "Build of ${GITHUB_SHA::7}"
+          git push origin HEAD:garage-test
