@@ -15,7 +15,8 @@ struct TextureSlot { ue::FName name; std::string text; uintptr_t texture; };
 
 // what the hub asks for (garage\wear.txt)
 struct Wish {
-	bool open = false, beside = false;       // beside: the hub covers the right half of the game's screen
+	bool open = false;
+	int aside = 0;                           // percent of the game's window the editor covers, on the right
 	long long n = 0, time = 0;               // the number of this change; when the hub last wrote, in seconds
 	int body = 0;                            // 0: your own
 	std::map<int, int> items;                // slot -> product, for the slots that are not your own

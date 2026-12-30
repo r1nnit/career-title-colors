@@ -53,7 +53,7 @@ int main(int, char** v) {
   auto file = [&](fs::path f, std::string t) { std::ofstream(dir / f, std::ios::binary) << t; }; auto text = [&](fs::path f) { std::ifstream in(dir / f); return std::string(std::istreambuf_iterator<char>(in), {}); };
   auto png = [&](fs::path f, int w) { std::string b("\x89PNG\r\n\x1a\n", 8); b.resize(64); b[18] = (char)(w >> 8); b[19] = (char)w; b[22] = (char)(w >> 8); b[23] = (char)w; file(f, b); };
   png("skins/full/body.png", 1024); png("skins/full/mask.png", 512); png("skins/full/chassis.png", 256); png("skins/one/body.png", 2048);
-  long long n = 0; auto wish = [&](std::string more, bool on = true, long long ago = 0) { file("wear.txt", "v=1\nopen=" + std::string(on ? "1" : "0") + "\nbeside=1\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
+  long long n = 0; auto wish = [&](std::string more, bool on = true, long long ago = 0) { file("wear.txt", "v=1\nopen=" + std::string(on ? "1" : "0") + "\naside=38\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
   CareerGarage p; auto& g = *p.gameWrapper; auto& cv = p.cvarManager->cvars; g.dir = v[1]; cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
   PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i; orange[0] = 77;
   put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); buildCar(); auto cam = make(L"Camera_TA", L"cam");

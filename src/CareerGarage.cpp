@@ -14,7 +14,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.2.0"
+#define VERSION "0.2.1"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -142,7 +142,7 @@ void CareerGarage::look() {
 
 	if (read) {
 		if (w.n != now.n) { now = w; pending = true; if (dress(w)) askRebuild(BUILD_WAIT_MS); }
-		else { now.time = w.time; now.beside = w.beside; }
+		else { now.time = w.time; now.aside = w.aside; }
 	}
 	if (rebuildAt && t >= rebuildAt) { rebuildAt = 0; rebuildCar(); }
 	else if (t - lastFreeze > 300) { lastFreeze = t; CarWrapper car = gameWrapper->GetLocalCar(); car.Stop(); car.SetFrozen(1); }
@@ -174,7 +174,7 @@ bool CareerGarage::readWish(Wish& out) {
 		if (eq == std::string::npos) continue;
 		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
 		if (key == "open") out.open = value == "1";
-		else if (key == "beside") out.beside = value == "1";
+		else if (key == "aside") out.aside = (int)std::clamp(whole(value), 0ll, 70ll);
 		else if (key == "n") out.n = whole(value);
 		else if (key == "time") out.time = whole(value);
 		else if (key == "body") out.body = (int)whole(value);
@@ -256,8 +256,8 @@ void CareerGarage::placeCamera(CameraWrapper camera) {
 	const float a = turnNow * PI / 180.f, h = upNow * PI / 180.f, flat = awayNow * std::cos(h);
 	const Vector from(at.X + std::cos(a) * flat, at.Y + std::sin(a) * flat, at.Z + 15.f + awayNow * std::sin(h));
 	const float yaw = std::atan2(at.Y - from.Y, at.X - from.X), pitch = std::atan2(at.Z + 15.f - from.Z, flat);
-	// 32768 is half a turn. Looking to the car's right leaves it in the left half, clear of the hub.
-	const float aside = now.beside ? 2700.f : 0.f;
+	// 32768 is half a turn. Looking to the car's right leaves it in the middle of what the editor does not cover.
+	const float aside = std::atan(now.aside / 100.f * std::tan(FOV / 2.f * PI / 180.f)) / PI * 32768.f;
 	const Rotator look((int)(pitch / PI * 32768.f), (int)(yaw / PI * 32768.f + aside), 0);
 	POV pov;
 	pov.location = from; pov.rotation = look; pov.FOV = FOV;
