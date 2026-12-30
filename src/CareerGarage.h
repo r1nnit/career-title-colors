@@ -1,6 +1,7 @@
-// Career Garage - the game's side of the Career Mode Modifier's live preset editor. In free play it stands a camera beside your
-// car, and the car wears what the hub asks for: items, paints, colours, another body, a picture of yours as its skin.
-// Free play only, never online, and only you see it. Closing the editor gives everything back as it was.
+// Career Garage - the game's side of the Career Mode Modifier's car presets. While their live editor is open, a camera stands beside
+// your car in free play and the car wears what you click in the hub: items, paints, colours, another body, a picture of yours as its skin.
+// What you saved stays on for that free play, and in your career matches the car gets the preset's body and skin.
+// Never in an online game, and only you see it. Afterwards everything is as it was.
 #pragma once
 #include "bakkesmod/plugin/bakkesmodplugin.h"
 #include "ue.h"
@@ -13,9 +14,12 @@
 
 struct TextureSlot { ue::FName name; std::string text; uintptr_t texture; };
 
+// Edit: free play with the editor open. Stay: that free play afterwards. Match: a game against bots that the hub started.
+enum class Mode { Off, Edit, Stay, Match };
+
 // what the hub asks for (garage\wear.txt)
 struct Wish {
-	bool open = false;
+	Mode mode = Mode::Off;
 	int aside = 0;                           // percent of the game's window the editor covers, on the right
 	long long n = 0, time = 0;               // the number of this change; when the hub last wrote, in seconds
 	int body = 0;                            // 0: your own
@@ -30,24 +34,28 @@ public:
 
 private:
 	void log(const std::string& m);
+	bool offline();
 	bool inFreeplay();
+	bool belongs(Mode m);
 	bool hasCar();
 	void idle();
 	void look();
 	void tell(const char* state);
 
 	bool readWish(Wish& out);
-	void open();
+	void open(Mode m);
 	void close();
+	void noteOwnBody();
 	void placeCamera(CameraWrapper camera);
 	void readView();
 
+	uintptr_t myPri();
 	ue::TArray<int32_t> products(int team);
 	void rememberOwn();
 	bool dress(const Wish& w);
 	bool itemMod(const std::string& code);
 	void ownItemModBack();
-	void askRebuild(int ms);
+	void tellGame();
 	void rebuildCar();
 
 	uintptr_t carMesh();
@@ -63,13 +71,14 @@ private:
 	void put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&));
 	void info();
 
-	bool ready = false, editing = false, pending = false;
-	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, loadedAt = 0;
+	Mode mode = Mode::Off;
+	bool ready = false, pending = false;
+	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, carSeen = 0, loadedAt = 0;
 	std::filesystem::path folder, logFile;
 
 	Wish now;
 	long long doneN = 0;
-	uintptr_t ownPri = 0;
+	uintptr_t ownPri = 0, notedPri = 0;
 	std::vector<int32_t> own[2];             // your items as they were, for each side: 0 blue, 1 orange
 	std::string modCode, modNow;             // your item mod as it was ("1\tcode"), and the code of ours that is on
 	bool modOurs = false;
@@ -82,7 +91,7 @@ private:
 	std::vector<Changed> changed;            // what the skin replaced on the car that is there now
 	uintptr_t skinnedMesh = 0;
 	unsigned long long lastCheck = 0;
-	std::string skinWorn;
+	std::string skinWorn, skinLogged;
 	struct Loaded { std::string file; long long stamp; uintptr_t texture; };
 	std::vector<Loaded> loaded;              // pictures made into textures, the last used at the end
 

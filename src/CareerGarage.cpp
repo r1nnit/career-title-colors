@@ -3,6 +3,7 @@
 //   wear.txt   hub -> game: what the car should wear, one "name=value" a line, "end" last
 //   view.txt   hub -> game: "<turn> <up> <zoom> ." while you drag the view in the hub
 //   now.txt    game -> hub: that this plugin is there, and the number of the change the car wears
+//   own-body.txt   game -> hub: the body in your garage, and the one it was changed to (the hub reads your body from the car it sees)
 //   skins\<id>\body.png, mask.png, chassis.png   your own skins
 //   own-item-mod.txt   your BakkesMod item mod as it was, there only while the editor uses it (put back after a crash too)
 // F6 console: garage_info writes the car's materials to garage\info.txt.
@@ -14,7 +15,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.2.1"
+#define VERSION "0.3.0"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -95,7 +96,7 @@ void CareerGarage::onLoad() {
 
 	gameWrapper->HookEventWithCallerPost<ActorWrapper>(CAMERA, [this](ActorWrapper caller, void*, std::string) {
 		look();
-		if (editing && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
+		if (mode == Mode::Edit && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
 	});
 	// also where no camera is drawn (the menu): that is where the editor ends when you leave free play
 	gameWrapper->HookEventPost(FRAME, [this](std::string) { idle(); });
@@ -109,20 +110,22 @@ void CareerGarage::onUnload() {
 	if (!ready) return;
 	gameWrapper->UnhookEventPost(CAMERA);
 	gameWrapper->UnhookEventPost(FRAME);
-	if (editing) close();
+	if (mode != Mode::Off) close();
 	for (auto& l : loaded) keep(l.texture, false);
 	std::error_code ec;
 	std::filesystem::remove(folder / "now.txt", ec);
 }
 
-bool CareerGarage::inFreeplay() { return ready && gameWrapper->IsInFreeplay() && !gameWrapper->IsInOnlineGame(); }
+bool CareerGarage::offline() { return ready && !gameWrapper->IsInOnlineGame(); }
+bool CareerGarage::inFreeplay() { return offline() && gameWrapper->IsInFreeplay(); }
+bool CareerGarage::belongs(Mode m) { return m == Mode::Off || (m == Mode::Match ? offline() && !gameWrapper->IsInFreeplay() && gameWrapper->IsInGame() : inFreeplay()); }
 bool CareerGarage::hasCar() { CarWrapper car = gameWrapper->GetLocalCar(); return !car.IsNull() && !car.GetPRI().IsNull(); }
 
 // ---- the hub's wishes -------------------------------------------------------------------------------------------
 
 // every frame, in the menu too
 void CareerGarage::idle() {
-	if (editing) { if (!inFreeplay()) close(); return; }
+	if (mode != Mode::Off) { if (!belongs(mode)) close(); return; }
 	// after a crash: by now BakkesMod has read its own settings, so what is put back here stays
 	if (loadedAt && GetTickCount64() - loadedAt > 8000) { loadedAt = 0; ownItemModBack(); }
 }
@@ -130,22 +133,36 @@ void CareerGarage::idle() {
 // every frame of the camera
 void CareerGarage::look() {
 	const unsigned long long t = GetTickCount64();
-	if (t - lastLook < (editing ? 30u : 250u) || !inFreeplay()) return;
+	if (t - lastLook < (mode == Mode::Edit ? 30u : mode == Mode::Off || now.skin.empty() ? 250u : 60u) || !offline()) return;
 	lastLook = t;
+
 	Wish w;
 	const bool read = readWish(w);
-	const bool wanted = read ? w.open && std::time(nullptr) - w.time < HUB_GONE_S : editing && std::time(nullptr) - now.time < HUB_GONE_S;
-	if (!wanted) { if (editing) close(); return; }
-	if (!hasCar()) { if (t - lastTell > 1000) { lastTell = t; tell("nocar"); } return; }
-	if (!editing) { open(); now = Wish(); now.time = std::time(nullptr); }
-	readView();
+	Mode want = read ? w.mode : mode;
+	if (std::time(nullptr) - (read ? w.time : now.time) >= HUB_GONE_S || !belongs(want)) want = Mode::Off;
+	if (mode != Mode::Off && (want == Mode::Off || (want == Mode::Match) != (mode == Mode::Match))) close();
+	if (want == Mode::Off) { noteOwnBody(); return; }
+	const bool match = want == Mode::Match, car = hasCar();
+	if (match ? !myPri() : !car) { if (t - lastTell > 1000) { lastTell = t; tell("nocar"); } return; }
+	if (mode != want) open(want);
+	if (mode == Mode::Edit) readView();
 
-	if (read) {
-		if (w.n != now.n) { now = w; pending = true; if (dress(w)) askRebuild(BUILD_WAIT_MS); }
-		else { now.time = w.time; now.aside = w.aside; }
+	if (read && w.n == now.n) { now.time = w.time; now.aside = w.aside; }
+	// also for a new player: the next game of a series, free play started again
+	if ((read && w.n != now.n) || myPri() != ownPri) {
+		if (read) now = w;
+		pending = true;
+		carSeen = 0;
+		if (dress(now)) { tellGame(); if (car) rebuildAt = t + BUILD_WAIT_MS; }
 	}
+	// in a match the list is changed before the car is there, so it comes out right by itself; if not, it is built once more
+	if (match && car && now.body > 0 && carSeen != 1) {
+		if (!carSeen) carSeen = t;
+		else if (t - carSeen > 400) { carSeen = 1; if (!rebuildAt && gameWrapper->GetLocalCar().GetLoadoutBody() != now.body) { log("match: the car came with another body, built again"); tellGame(); rebuildAt = t + BUILD_WAIT_MS; } }
+	}
+	if (!car) return;
 	if (rebuildAt && t >= rebuildAt) { rebuildAt = 0; rebuildCar(); }
-	else if (t - lastFreeze > 300) { lastFreeze = t; CarWrapper car = gameWrapper->GetLocalCar(); car.Stop(); car.SetFrozen(1); }
+	else if (mode == Mode::Edit && t - lastFreeze > 300) { lastFreeze = t; CarWrapper mine = gameWrapper->GetLocalCar(); mine.Stop(); mine.SetFrozen(1); }
 	if (!rebuildAt) {
 		const bool check = t - lastCheck > 300;
 		if (check) lastCheck = t;
@@ -156,11 +173,11 @@ void CareerGarage::look() {
 }
 
 void CareerGarage::tell(const char* state) {
-	const auto list = editing ? products(0) : ue::TArray<int32_t>{};
+	const auto list = mode != Mode::Off ? products(0) : ue::TArray<int32_t>{};
 	int32_t body = 0;
 	if (list.count > 0) ue::read(reinterpret_cast<uintptr_t>(list.data), body);
 	std::ofstream out(folder / "now.txt", std::ios::trunc);
-	out << "version=" VERSION "\nstate=" << state << "\nn=" << doneN << "\ntime=" << (long long)std::time(nullptr) << "\nbody=" << body << "\nend\n";
+	out << "version=" VERSION "\nstate=" << state << "\nmode=" << (mode == Mode::Edit ? "edit" : mode == Mode::Stay ? "stay" : mode == Mode::Match ? "match" : "off") << "\nn=" << doneN << "\ntime=" << (long long)std::time(nullptr) << "\nbody=" << body << "\nend\n";
 }
 
 bool CareerGarage::readWish(Wish& out) {
@@ -173,7 +190,7 @@ bool CareerGarage::readWish(Wish& out) {
 		const size_t eq = line.find('=');
 		if (eq == std::string::npos) continue;
 		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
-		if (key == "open") out.open = value == "1";
+		if (key == "mode") out.mode = value == "edit" ? Mode::Edit : value == "stay" ? Mode::Stay : value == "match" ? Mode::Match : Mode::Off;
 		else if (key == "aside") out.aside = (int)std::clamp(whole(value), 0ll, 70ll);
 		else if (key == "n") out.n = whole(value);
 		else if (key == "time") out.time = whole(value);
@@ -194,37 +211,54 @@ bool CareerGarage::readWish(Wish& out) {
 	return complete;   // without "end" the hub is still writing it: next time
 }
 
-void CareerGarage::open() {
-	editing = true;
-	moved = false;
-	turn = turnNow = 210.f; up = upNow = 14.f; away = awayNow = 330.f; viewTurn = 0.f;
-	lastFrame = GetTickCount64();
-	ownPri = 0;
-	doneN = 0;
-	std::error_code ec;
-	std::filesystem::remove(folder / "view.txt", ec);
-	log("editor open");
+void CareerGarage::open(Mode m) {
+	if (mode == Mode::Off) { now = Wish(); now.time = std::time(nullptr); ownPri = 0; doneN = 0; carSeen = 0; }
+	mode = m;
+	if (m == Mode::Edit) {
+		moved = false;
+		turn = turnNow = 210.f; up = upNow = 14.f; away = awayNow = 330.f; viewTurn = 0.f;
+		lastFrame = GetTickCount64();
+		std::error_code ec;
+		std::filesystem::remove(folder / "view.txt", ec);
+	} else if (hasCar() && m == Mode::Stay) gameWrapper->GetLocalCar().SetFrozen(0);
+	log(m == Mode::Edit ? "editor open" : m == Mode::Stay ? "editor closed, the preset stays on" : "a career match");
 }
 
-// everything as it was: also when free play was left, where the car is gone already
+// Everything as it was: also when free play was left, where the car is gone already. A match just ends: its player goes with it.
 void CareerGarage::close() {
-	skinOff();
-	skinWorn.clear();
-	const bool car = inFreeplay() && hasCar();
-	Wish mine;
-	bool changedAny = modOurs;
-	ownItemModBack();
-	if (car) {
-		changedAny = dress(mine) || changedAny;
-		if (changedAny || rebuildAt) rebuildCar();
-		gameWrapper->GetLocalCar().SetFrozen(0);
+	const Mode was = mode;
+	if (was != Mode::Match) {
+		skinOff();
+		bool any = modOurs;
+		ownItemModBack();
+		if (inFreeplay() && hasCar()) {
+			any = dress(Wish()) || any;
+			if (any || rebuildAt) rebuildCar();
+			gameWrapper->GetLocalCar().SetFrozen(0);
+		}
 	}
-	editing = pending = false;
+	forgetChanged();
+	skinWorn.clear();
+	skinLogged.clear();
+	skinnedMesh = 0;
+	mode = Mode::Off;
+	pending = false;
 	rebuildAt = 0;
 	ownPri = 0;
 	std::error_code ec;
 	std::filesystem::remove(folder / "now.txt", ec);
-	log("editor closed");
+	log(was == Mode::Match ? "the match is over" : "your own car again");
+}
+
+// The body in your garage, for the hub, from a player this plugin has not dressed
+void CareerGarage::noteOwnBody() {
+	const uintptr_t pri = myPri();
+	if (!pri || pri == notedPri) return;
+	const auto list = products(0);
+	int32_t body = 0;
+	if (!list.count || !ue::read(reinterpret_cast<uintptr_t>(list.data), body) || body <= 0) return;
+	notedPri = pri;
+	std::ofstream(folder / "own-body.txt", std::ios::trunc) << body << " 0\nend\n";
 }
 
 // ---- the camera -------------------------------------------------------------------------------------------------
@@ -268,27 +302,35 @@ void CareerGarage::placeCamera(CameraWrapper camera) {
 
 // ---- items ------------------------------------------------------------------------------------------------------
 
+uintptr_t CareerGarage::myPri() {
+	CarWrapper car = gameWrapper->GetLocalCar();
+	if (!car.IsNull()) { PriWrapper pri = car.GetPRI(); if (!pri.IsNull()) return pri.memory_address; }
+	if (mode == Mode::Edit || mode == Mode::Stay) return 0;
+	PlayerControllerWrapper me = gameWrapper->GetPlayerController();   // before a match's first car
+	if (me.IsNull()) return 0;
+	PriWrapper pri = me.GetPRI();
+	return pri.IsNull() ? 0 : pri.memory_address;
+}
+
 // The player's own list of product ids, one a side (0 blue, 1 orange). The next car that is built reads it.
 ue::TArray<int32_t> CareerGarage::products(int team) {
 	ue::TArray<int32_t> list{};
-	CarWrapper car = gameWrapper->GetLocalCar();
-	if (car.IsNull()) return list;
-	PriWrapper pri = car.GetPRI();
-	if (pri.IsNull() || !ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= SLOT_DECAL || list.count > SLOTS_MAX * 2) return {};
+	const uintptr_t pri = myPri();
+	if (!pri || !ue::read(pri + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= SLOT_DECAL || list.count > SLOTS_MAX * 2) return {};
 	return list;
 }
 
 // Free play started again makes a new player with your own items, so they are read again.
 void CareerGarage::rememberOwn() {
-	const uintptr_t pri = gameWrapper->GetLocalCar().GetPRI().memory_address;
+	const uintptr_t pri = myPri();
 	if (pri == ownPri) return;
-	ownPri = pri;
+	ownPri = notedPri = pri;
 	for (int team = 0; team < 2; team++) {
 		own[team].clear();
 		const auto list = products(team);
 		for (int i = 0; i < list.count; i++) { int32_t id = 0; if (!ue::read(reinterpret_cast<uintptr_t>(list.data + i), id)) { own[team].clear(); break; } own[team].push_back(id); }
 	}
-	if (own[0].empty() && own[1].empty()) log("the player's item list was not where it should be");
+	if (own[0].empty() && own[1].empty()) { ownPri = 0; if (mode != Mode::Match) log("the player's item list was not where it should be"); }   // a match's list can come a moment later
 }
 
 // true: the car has to be built again
@@ -306,6 +348,8 @@ bool CareerGarage::dress(const Wish& w) {
 			change = ue::write(list.data + slot, &want, sizeof(want)) || change;
 		}
 	}
+	if (ownPri && !own[0].empty()) std::ofstream(folder / "own-body.txt", std::ios::trunc) << own[0][SLOT_BODY] << " " << (w.body > 0 && w.body != own[0][SLOT_BODY] ? w.body : 0) << "\nend\n";
+	if (mode == Mode::Match) return change;   // there the hub's own plugin has its item mod code on
 	return itemMod(w.code) || change;
 }
 
@@ -347,11 +391,11 @@ void CareerGarage::ownItemModBack() {
 	std::filesystem::remove(file, ec);
 }
 
-// tells the game the list changed, so it loads the new items; the car is built with them a moment later
-void CareerGarage::askRebuild(int ms) {
+// tells the game the list changed, so it loads the new items; a car that is there is built with them a moment later
+void CareerGarage::tellGame() {
+	const uintptr_t pri = myPri();
 	struct { ue::FName name; uint8_t more[24]; } params{ nameLoadouts, {} };
-	if (!ue::processEvent(reinterpret_cast<void*>(gameWrapper->GetLocalCar().GetPRI().memory_address), fnReplicated, &params)) log("the game did not take the new list");
-	rebuildAt = GetTickCount64() + ms;
+	if (!pri || !ue::processEvent(reinterpret_cast<void*>(pri), fnReplicated, &params)) log("the game did not take the new list");
 }
 
 void CareerGarage::rebuildCar() {
@@ -486,7 +530,6 @@ void CareerGarage::skinOn() {
 	const uintptr_t mesh = carMesh();
 	skinOff();
 	skinnedMesh = mesh;
-	const bool said = skinWorn == now.skin;
 	skinWorn = now.skin;
 	if (!mesh || now.skin.empty()) return;
 	const auto dir = folder / "skins" / now.skin;
@@ -501,7 +544,7 @@ void CareerGarage::skinOn() {
 	if (hasMask) put(paint, picture(dir / "mask.png"), where);
 	else if (hasBody && !hasChassis) put(paint, picture({}), where);   // one picture: it is the whole look
 	if (hasChassis) put(materialOf(mesh, BODY_SKIN_INDEX + 8), picture(dir / "chassis.png"), [](const std::string& n) { return n == "Diffuse"; });
-	if (!said) { std::string names; for (auto& c : changed) names += " " + narrow(ue::nameOf(c.name.index)); log("skin " + now.skin + ":" + (names.empty() ? " no place for it on this car" : names)); }
+	if (skinLogged != now.skin) { skinLogged = now.skin; std::string names; for (auto& c : changed) names += " " + narrow(ue::nameOf(c.name.index)); log("skin " + now.skin + ":" + (names.empty() ? " no place for it on this car" : names)); }
 }
 
 // ---- for a report -----------------------------------------------------------------------------------------------

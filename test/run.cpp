@@ -4,7 +4,7 @@
 #include <cassert>
 #include <fstream>
 #include <windows.h>
-unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true; int FROZEN = -1;
+unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true, INGAME = false, ONLINE = false; int CARBODY = 0; int FROZEN = -1;
 struct Obj { alignas(8) uint8_t b[0xA00] = {}; std::wstring cls, name; };
 std::map<uintptr_t, Obj*> all; std::vector<std::wstring> names{ L"None" };
 template <class T> void put(uintptr_t o, size_t at, T v) { memcpy((void*)(o + at), &v, sizeof v); }
@@ -23,7 +23,7 @@ void buildCar() {
   auto base = material(L"MIC_Base", { { L"Diffuse", texture(L"body_d") }, { L"Skin", texture(L"blank") }, { L"CurvatureMap", texture(L"curve") } }, make(L"Material", L"MAT_Body"));
   auto skin = material(L"MIC_Skin", blue[1] ? std::vector<std::pair<std::wstring, uintptr_t>>{ { L"1_Diffuse_Skin", texture(L"decal") }, { L"2_Diffuse_Skin_Mask", texture(L"decal_m") } } : std::vector<std::pair<std::wstring, uintptr_t>>{}, base);
   auto mats = new uintptr_t[2]{ material(L"MIC_Chassis", { { L"Diffuse", texture(L"ch") } }, 0), skin };
-  put(body, 0x250, 1); put(body, 0x258, 0); put(mesh, 0x260, ue::TArray<uintptr_t>{ mats, 2, 2 }); put(mesh, 0x7B8, body); put(car, 0x7F8, mesh); CAR = car; }
+  put(body, 0x250, 1); put(body, 0x258, 0); put(mesh, 0x260, ue::TArray<uintptr_t>{ mats, 2, 2 }); put(mesh, 0x7B8, body); put(car, 0x7F8, mesh); CAR = car; CARBODY = blue[0]; }
 namespace ue {
 bool init(std::string&) { return true; }
 std::wstring nameOf(int32_t i) { return i >= 0 && i < (int)names.size() ? names[i] : L""; }
@@ -53,7 +53,8 @@ int main(int, char** v) {
   auto file = [&](fs::path f, std::string t) { std::ofstream(dir / f, std::ios::binary) << t; }; auto text = [&](fs::path f) { std::ifstream in(dir / f); return std::string(std::istreambuf_iterator<char>(in), {}); };
   auto png = [&](fs::path f, int w) { std::string b("\x89PNG\r\n\x1a\n", 8); b.resize(64); b[18] = (char)(w >> 8); b[19] = (char)w; b[22] = (char)(w >> 8); b[23] = (char)w; file(f, b); };
   png("skins/full/body.png", 1024); png("skins/full/mask.png", 512); png("skins/full/chassis.png", 256); png("skins/one/body.png", 2048);
-  long long n = 0; auto wish = [&](std::string more, bool on = true, long long ago = 0) { file("wear.txt", "v=1\nopen=" + std::string(on ? "1" : "0") + "\naside=38\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
+  long long n = 0; auto wishes = [&](std::string mode, std::string more, long long ago = 0) { file("wear.txt", "v=1\nmode=" + mode + "\naside=38\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
+  auto wish = [&](std::string more, bool on = true, long long ago = 0) { wishes(on ? "edit" : "off", more, ago); };
   CareerGarage p; auto& g = *p.gameWrapper; auto& cv = p.cvarManager->cvars; g.dir = v[1]; cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
   PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i; orange[0] = 77;
   put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); buildCar(); auto cam = make(L"Camera_TA", L"cam");
@@ -74,7 +75,7 @@ int main(int, char** v) {
   wish(same + "skin=one\n"); run(0.3); CHECK(dressed() == "Diffuse:2048 Skin:4 " && dressed(0) == ""); buildCar(); run(0.2); CHECK(dressed() == "Diffuse:2048 Skin:4 "); wish(same); run(0.3); CHECK(dressed() == "" && respawns == 2);
   wish("body=4284\nitems=1:9,2:63\ncode=ABC\nskin=full\n"); run(1); CHECK(respawns == 3 && dressed() == "1_Diffuse_Skin:1024 2_Diffuse_Skin_Mask:512 Diffuse:1024 Skin:512 " && dressed(0) == "Diffuse:256 ");
   // nothing from outside the skins folder, nothing half written
-  wish(same + "skin=..\n"); run(1); CHECK(dressed() == ""); file("wear.txt", "open=1\nn=999\ntime=" + std::to_string(time(nullptr)) + "\nbody=23\n"); run(1); CHECK(blue[0] == 4284);
+  wish(same + "skin=..\n"); run(1); CHECK(dressed() == ""); file("wear.txt", "mode=edit\nn=999\ntime=" + std::to_string(time(nullptr)) + "\nbody=23\n"); run(1); CHECK(blue[0] == 4284);
   // the view: dragged, and it stops turning by itself
   file("view.txt", "0 14 330 .\n"); run(1); a = view().location; run(1); CHECK(std::abs(view().location.X - a.X) < 0.5); file("view.txt", "90 40 200 .\n"); run(2); CHECK(view().location.Z > 150 && std::abs(std::hypot(std::hypot(view().location.X - 100, view().location.Y - 200), view().location.Z - 32) - 200) < 2); file("view.txt", "x"); run(0.2);
   // closed: everything as it was
@@ -84,4 +85,15 @@ int main(int, char** v) {
   wish("items=2:9\ncode=Z\nskin=one\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "Z"); FREEPLAY = false; CAR = 0; run(0.2); CHECK(cv["cl_itemmod_code"].v == "MINE" && !fs::exists(dir / "now.txt")); buildCar(); cars = respawns; run(1); CHECK(respawns == cars && dressed() == "");
   FREEPLAY = true; for (int i = 0; i < 22; i++) blue[i] = orange[i] = 200 + i; PRI = make(L"PRI_TA", L"me2"); put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 });
   wish("items=2:9\n"); run(1); CHECK(blue[2] == 9 && blue[3] == 203); p.cvarManager->cmd["garage_info"]({}); g.now = 0; CHECK(text("info.txt").find("MIC_Chassis") != std::string::npos);
+  // saved: the preset stays on in this free play, with your own camera, until you leave it; opened again, your own items are still known
+  wishes("edit", "body=23\nitems=2:9\ncode=Q\nskin=full\n"); run(1.5); wishes("stay", "body=23\nitems=2:9\ncode=Q\nskin=full\n"); run(0.3); a = view().location; run(1); CHECK(said("mode") == "stay" && FROZEN == 0 && blue[0] == 23 && dressed() != "" && cv["cl_itemmod_code"].v == "Q" && view().location.X == a.X); cars = respawns; run(2); CHECK(respawns == cars); CHECK(text("own-body.txt") == "200 23\nend\n");
+  wishes("edit", "body=23\nitems=2:9\ncode=Q\nskin=full\n"); run(1); CHECK(FROZEN == 1 && respawns == cars); wish("", false); run(1); CHECK(blue[0] == 200 && cv["cl_itemmod_code"].v == "MINE" && FROZEN == 0 && text("own-body.txt") == "200 0\nend\n");
+  // free play started again with the editor open: dressed again
+  auto fresh = [&](int from) { for (int i = 0; i < 22; i++) blue[i] = orange[i] = from + i; PRI = make(L"PRI_TA", L"p"); put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); };
+  wish("body=23\n"); run(1); fresh(300); buildCar(); run(1); CHECK(blue[0] == 23 && dressed() == ""); wish("", false); run(1); CHECK(blue[0] == 300);
+  // a match: free play is left alone and its settings go back first; then the body before the first car, the skin on it, BakkesMod's item mod untouched
+  wish("body=23\ncode=Q\n"); run(1); wishes("match", "body=23\nitems=1:0\ncode=Q\nskin=full\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "MINE" && blue[0] == 300 && !fs::exists(dir / "now.txt")); FREEPLAY = false; INGAME = true; CAR = 0; fresh(400); cv["cl_itemmod_code"].v = "HUBS"; cars = respawns; auto noCar = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.frame(""); g.hook(ActorWrapper(cam), nullptr, ""); } };
+  noCar(1); CHECK(blue[0] == 23 && blue[1] == 0 && blue[2] == 402 && respawns == cars); buildCar(); run(2); CHECK(respawns == cars && dressed() == "Diffuse:1024 Skin:512 " && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); buildCar(); run(0.4); CHECK(dressed() == "Diffuse:1024 Skin:512 "); // after a goal
+  fresh(500); CARBODY = 0; { int b = blue[0]; buildCar(); CARBODY = b; } run(2); CHECK(blue[0] == 23 && respawns == cars + 1 && CARBODY == 23); // the next game of the series, its car there first
+  ONLINE = true; fresh(600); buildCar(); run(2); CHECK(blue[0] == 600 && !fs::exists(dir / "now.txt")); ONLINE = false; INGAME = false; FREEPLAY = true; run(1); CHECK(blue[0] == 600 && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); cv["cl_itemmod_code"].v = "MINE"; fresh(200); buildCar(); wish("items=2:9\n"); run(1); CHECK(blue[2] == 9);
   p.onUnload(); CHECK(blue[2] == 202 && !g.hook && !g.frame); std::cout << "OK\n"; }
