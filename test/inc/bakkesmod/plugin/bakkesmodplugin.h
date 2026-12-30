@@ -22,12 +22,14 @@ struct CarWrapper : Base { CarWrapper(uintptr_t a) { memory_address = a; } Vecto
 struct ActorWrapper : Base { ActorWrapper(uintptr_t a) { memory_address = a; } };
 struct CameraWrapper : Base { CameraWrapper(uintptr_t a) { memory_address = a; } void SetPOV(POV) {} };
 struct GameWrapper;
-struct CVarManagerWrapper { std::map<std::string, std::function<void(std::vector<std::string>)>> cmd; std::string all; void log(const std::string& m) { all += m + "\n"; std::cout << m << "\n"; }
+struct CVar { std::string v; };
+struct CVarWrapper { CVar* c; std::string getStringValue() { return c->v; } bool getBoolValue() { return c->v == "1"; } void setValue(std::string s) { c->v = s; } void setValue(int i) { c->v = std::to_string(i); } explicit operator bool() { return c; } };
+struct CVarManagerWrapper { std::map<std::string, std::function<void(std::vector<std::string>)>> cmd; std::string all; std::map<std::string, CVar> cvars; CVarWrapper getCvar(std::string n) { return { cvars.count(n) ? &cvars[n] : nullptr }; } void log(const std::string& m) { all += m + "\n"; std::cout << m << "\n"; }
   void registerNotifier(std::string n, std::function<void(std::vector<std::string>)> f, std::string, unsigned char) { cmd[n] = f; } };
 extern uintptr_t CAR; extern bool FREEPLAY;
 struct GameWrapper { std::filesystem::path dir; std::function<void(ActorWrapper, void*, std::string)> hook; std::multimap<double, std::function<void(GameWrapper*)>> later; double now = 0;
   std::filesystem::path GetDataFolder() { return dir; } bool IsInFreeplay() { return FREEPLAY; } bool IsInOnlineGame() { return false; } CarWrapper GetLocalCar() { return CAR; }
   void Execute(std::function<void(GameWrapper*)> f) { f(this); } void SetTimeout(std::function<void(GameWrapper*)> f, float s) { later.emplace(now + s, f); }
-  void Toast(std::string, std::string, std::string, float) {} void UnhookEventPost(std::string) { hook = nullptr; }
+  void Toast(std::string, std::string, std::string, float) {} std::function<void(std::string)> frame; void HookEventPost(std::string, std::function<void(std::string)> f) { frame = f; } void UnhookEventPost(std::string) { hook = nullptr; frame = nullptr; }
   template <class T> void HookEventWithCallerPost(std::string, std::function<void(T, void*, std::string)> f) { hook = f; } };
 namespace BakkesMod::Plugin { struct BakkesModPlugin { std::shared_ptr<CVarManagerWrapper> cvarManager = std::make_shared<CVarManagerWrapper>(); std::shared_ptr<GameWrapper> gameWrapper = std::make_shared<GameWrapper>(); virtual void onLoad() {} virtual void onUnload() {} virtual ~BakkesModPlugin() {} }; }

@@ -6,7 +6,6 @@
 #pragma once
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace ue {
 
@@ -21,9 +20,6 @@ FName findName(const wchar_t* text);              // a name's index, by its text
 void* findFunction(const wchar_t* outer, const wchar_t* name); // "Function <...>.<outer>.<name>"
 void* findClass(const wchar_t* name);              // "Class <...>.<name>"
 void* findObject(const wchar_t* name);             // the first object of that name
-std::vector<void*> inside(void* outer);            // the objects directly inside this one (a function's parameters, a class's functions)
-void* outerOf(void* object);
-std::vector<void*> functionsWith(const wchar_t* part); // functions with this in their name
 std::wstring objectName(void* object);            // the object's own name ("" if unreadable)
 bool processEvent(void* object, void* function, void* params); // false if it faulted
 std::wstring className(void* object);             // the object's class name ("" if unreadable)

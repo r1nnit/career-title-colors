@@ -1,4 +1,4 @@
-// Runs the whole test command against a made-up game: a car with a body, a skin material with a parent, and a player.
+// Runs the plugin against a made-up game, with the files the hub writes: a car with a body, a skin material with a parent, and a player.
 //   clang++ -std=c++17 -g -fsanitize=address,undefined -I test/inc -I src test/run.cpp src/CareerGarage.cpp -o /tmp/garage && /tmp/garage <empty folder>
 #include "CareerGarage.h"
 #include <cassert>
@@ -12,17 +12,17 @@ template <class T> T get(uintptr_t o, size_t at) { T v; memcpy(&v, (void*)(o + a
 uintptr_t make(std::wstring cls, std::wstring name) { auto o = new Obj; o->cls = cls; o->name = name; all[(uintptr_t)o->b] = o; return (uintptr_t)o->b; }
 int nameId(const std::wstring& t) { for (size_t i = 0; i < names.size(); i++) if (names[i] == t) return (int)i; names.push_back(t); return (int)names.size() - 1; }
 struct Entry { ue::FName name; uintptr_t texture; uint8_t guid[16]; };
-bool NOTEXTURE = false; int pngSize = 0, respawns = 0; std::map<std::wstring, void*> fns;
+int pngSize = 0, respawns = 0; std::map<std::wstring, void*> fns;
 int32_t orange[22], blue[22];
 uintptr_t texture(std::wstring n) { auto t = make(L"Texture2D", n); put<int32_t>(t, 0x1F0, 2048); put<int32_t>(t, 0x1F4, 1024); return t; }
 uintptr_t material(std::wstring n, std::vector<std::pair<std::wstring, uintptr_t>> tx, uintptr_t parent) {
   auto m = make(L"MaterialInstanceConstant", n); auto e = new Entry[8]{}; for (size_t i = 0; i < tx.size(); i++) e[i] = { { nameId(tx[i].first), 0 }, tx[i].second, {} };
   put(m, 0x340, ue::TArray<Entry>{ e, (int)tx.size(), 8 }); put(m, 0x280, parent); return m; }
 void buildCar() {
-  auto car = make(L"Car_TA", L"car"), mesh = make(L"CarMeshComponent_TA", L"mesh"), body = make(L"ProductAsset_Body_TA", L"Body_" + std::to_wstring(orange[0]));
-  auto base = material(L"MIC_Base", { { L"Diffuse", texture(L"body_d") }, { L"CurvatureMap", texture(L"curve") } }, make(L"Material", L"MAT_Body"));
-  auto skin = material(L"MIC_Skin", { { L"1_Diffuse_Skin", texture(L"decal") } }, base);
-  auto mats = new uintptr_t[2]{ material(L"MIC_Chassis", {}, 0), skin };
+  auto car = make(L"Car_TA", L"car"), mesh = make(L"CarMeshComponent_TA", L"mesh"), body = make(L"ProductAsset_Body_TA", L"Body_" + std::to_wstring(blue[0]));
+  auto base = material(L"MIC_Base", { { L"Diffuse", texture(L"body_d") }, { L"Skin", texture(L"blank") }, { L"CurvatureMap", texture(L"curve") } }, make(L"Material", L"MAT_Body"));
+  auto skin = material(L"MIC_Skin", blue[1] ? std::vector<std::pair<std::wstring, uintptr_t>>{ { L"1_Diffuse_Skin", texture(L"decal") }, { L"2_Diffuse_Skin_Mask", texture(L"decal_m") } } : std::vector<std::pair<std::wstring, uintptr_t>>{}, base);
+  auto mats = new uintptr_t[2]{ material(L"MIC_Chassis", { { L"Diffuse", texture(L"ch") } }, 0), skin };
   put(body, 0x250, 1); put(body, 0x258, 0); put(mesh, 0x260, ue::TArray<uintptr_t>{ mats, 2, 2 }); put(mesh, 0x7B8, body); put(car, 0x7F8, mesh); CAR = car; }
 namespace ue {
 bool init(std::string&) { return true; }
@@ -31,14 +31,13 @@ FName findName(const wchar_t* t) { return { nameId(t), 0 }; }
 void* findFunction(const wchar_t*, const wchar_t* n) { return fns[n] = (void*)(fns.size() + 1); }
 void* findClass(const wchar_t* n) { return (void*)make(L"Class", n); }
 void* findObject(const wchar_t* n) { static void* d = (void*)make(L"Texture2DDynamic", n); return d; }
-void* outerOf(void*) { return nullptr; } std::vector<void*> inside(void*) { return {}; } std::vector<void*> functionsWith(const wchar_t*) { return {}; }
 std::wstring className(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->cls; }
 std::wstring objectName(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->name; }
 bool read(const void* a, void* o, size_t n) { if ((uintptr_t)a < 4096) return false; /* guarded in the game */ memcpy(o, a, n); return true; }
 bool write(void* a, const void* v, size_t n) { memcpy(a, v, n); return true; }
 bool processEvent(void* o, void* f, void* p) { uintptr_t at = (uintptr_t)p, ob = (uintptr_t)o;
-  if (f == fns[L"Create"] && (NOTEXTURE || objectName(o) == L"Default__Texture2DDynamic")) return true; // ignored
-  if (f == fns[L"Create"]) { assert(get<uint8_t>(at, 8) == 2); auto t = make(L"Texture2DDynamic", L"dyn"); put(t, 0x150, get<int32_t>(at, 0)); put(t, 0x154, get<int32_t>(at, 4)); put(at, 16, t); }
+  if (f == fns[L"Create"]) { if (className(o) == L"Class") return true; // the real game does nothing there
+    assert(get<uint8_t>(at, 8) == 2); auto t = make(L"Texture2DDynamic", L"dyn"); put(t, 0x150, get<int32_t>(at, 0)); put(t, 0x154, get<int32_t>(at, 4)); put(at, 16, t); }
   else if (f == fns[L"UpdateMipFromPNG"]) { auto d = get<TArray<uint8_t>>(at, 8); assert(d.data[1] == 'P'); pngSize = d.count; }
   else if (f == fns[L"GetMaterial"]) { auto m = get<TArray<uintptr_t>>(ob, 0x260); int i = get<int32_t>(at, 0); put(at, 8, i < m.count ? m.data[i] : (uintptr_t)0); }
   else if (f == fns[L"SetTextureParameterValue"]) { auto l = get<TArray<Entry>>(ob, 0x340); FName n = get<FName>(at, 0); int i = 0; while (i < l.count && l.data[i].name.index != n.index) i++;
@@ -46,21 +45,43 @@ bool processEvent(void* o, void* f, void* p) { uintptr_t at = (uintptr_t)p, ob =
   else if (f == fns[L"RespawnInPlace"]) { respawns++; buildCar(); }
   return true; }
 }
-int worn() { int n = 0; auto mesh = get<uintptr_t>(CAR, 0x7F8); auto m = get<ue::TArray<uintptr_t>>(mesh, 0x260).data[1]; auto l = get<ue::TArray<Entry>>(m, 0x340); for (int i = 0; i < l.count; i++) n += all[l.data[i].texture]->cls == L"Texture2DDynamic"; return n; }
+std::string dressed(int mat = 1) { std::string out; auto mesh = get<uintptr_t>(CAR, 0x7F8); auto m = get<ue::TArray<uintptr_t>>(mesh, 0x260).data[mat]; auto l = get<ue::TArray<Entry>>(m, 0x340);
+  for (int i = 0; i < l.count; i++) if (all[l.data[i].texture]->cls == L"Texture2DDynamic") { auto n = names[l.data[i].name.index]; out += std::string(n.begin(), n.end()) + ":" + std::to_string(get<int32_t>(l.data[i].texture, 0x150)) + " "; } return out; }
+#define CHECK(x) do { if (!(x)) { std::cout << "FAILED line " << __LINE__ << ": " #x "  [" << dressed() << "| " << dressed(0) << "| blue " << blue[0] << " " << blue[1] << " respawns " << respawns << "]\n"; exit(1); } } while (0)
 int main(int, char** v) {
-  CareerGarage p; auto& g = *p.gameWrapper; g.dir = v[1]; PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i;
+  namespace fs = std::filesystem; const fs::path dir = fs::path(v[1]) / "rlcareermode" / "garage"; fs::create_directories(dir / "skins" / "full"); fs::create_directories(dir / "skins" / "one");
+  auto file = [&](fs::path f, std::string t) { std::ofstream(dir / f, std::ios::binary) << t; }; auto text = [&](fs::path f) { std::ifstream in(dir / f); return std::string(std::istreambuf_iterator<char>(in), {}); };
+  auto png = [&](fs::path f, int w) { std::string b("\x89PNG\r\n\x1a\n", 8); b.resize(64); b[18] = (char)(w >> 8); b[19] = (char)w; b[22] = (char)(w >> 8); b[23] = (char)w; file(f, b); };
+  png("skins/full/body.png", 1024); png("skins/full/mask.png", 512); png("skins/full/chassis.png", 256); png("skins/one/body.png", 2048);
+  long long n = 0; auto wish = [&](std::string more, bool on = true, long long ago = 0) { file("wear.txt", "v=1\nopen=" + std::string(on ? "1" : "0") + "\nbeside=1\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
+  CareerGarage p; auto& g = *p.gameWrapper; auto& cv = p.cvarManager->cvars; g.dir = v[1]; cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
+  PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i; orange[0] = 77;
   put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); buildCar(); auto cam = make(L"Camera_TA", L"cam");
+  file("own-item-mod.txt", "1\tCRASHED\nend\n");
   p.onLoad(); assert(p.cvarManager->all.find("ready") != std::string::npos);
-  auto run = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.now += 1 / 60.; while (!g.later.empty() && g.later.begin()->first <= g.now) { auto f = g.later.begin()->second; g.later.erase(g.later.begin()); f(&g); } g.hook(ActorWrapper(cam), nullptr, ""); } };
-  p.cvarManager->cmd["garage_test"]({ "garage_test" }); run(3); assert(FROZEN == 1);
-  Vector a = get<POV>(cam, 0x43C).location; run(1); Vector b = get<POV>(cam, 0x43C).location; assert(a.X != b.X); assert(std::abs(std::hypot(b.X - 100, b.Y - 200) - 330) < 1);
-  run(4); assert(pngSize > 1000 && worn() == 2); run(6); assert(blue[0] == 4284 && orange[0] == 4284 && blue[1] == 101 && respawns == 1 && worn() == 2);
-  assert(p.cvarManager->all.find("through the default object: nothing") != std::string::npos && p.cvarManager->all.find("through the class: Texture2DDynamic") != std::string::npos);
-  run(8); assert(blue[1] == 0 && respawns == 2 && worn() == 2); run(8); assert(blue[0] == 100 && blue[1] == 101 && orange[0] == 100 && orange[1] == 101 && respawns == 3 && worn() == 0); // his own car again
-  NOTEXTURE = true; p.cvarManager->cmd["garage_skin"]({ "garage_skin", "test.png" }); run(1); assert(p.cvarManager->all.find("textures.txt written") != std::string::npos); NOTEXTURE = false;
-  orange[0] = 4284; p.cvarManager->cmd["garage_turn"]({}); p.cvarManager->cmd["garage_test"]({}); run(14.5); assert(blue[0] == 23 && orange[0] == 23); run(20); assert(blue[0] == 100 && orange[0] == 4284 && blue[1] == 101); // a Fennec gets an Octane
-  p.cvarManager->cmd["garage_slots"]({}); run(14); assert(worn() >= 1);
-  p.cvarManager->cmd["garage_skin"]({ "garage_skin", "..\\..\\secret.png" }); p.cvarManager->cmd["garage_skin"]({ "garage_skin", "../nope.png" }); run(1);
-  p.cvarManager->cmd["garage_skin"]({ "garage_skin", "off" }); run(2); assert(worn() == 0);
-  p.cvarManager->cmd["garage_turn"]({}); assert(FROZEN == 0); FREEPLAY = false; p.cvarManager->cmd["garage_item"]({ "garage_item", "0", "23" }); run(1); assert(blue[0] == 100);
-  p.onUnload(); std::cout << "OK\n"; }
+  auto run = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.frame(""); if (CAR) g.hook(ActorWrapper(cam), nullptr, ""); } }; auto view = [&] { return get<POV>(cam, 0x43C); };
+  auto said = [&](std::string k) { auto t = text("now.txt"); auto i = t.find("\n" + k + "="); return i == std::string::npos ? std::string("?") : t.substr(i + k.size() + 2, t.find('\n', i + 1) - i - k.size() - 2); };
+  // no editor: nothing of the player's is touched, only what a crash left behind is put back
+  run(2); CHECK(!fs::exists(dir / "now.txt") && FROZEN == -1 && view().FOV == 0 && cv["cl_itemmod_code"].v == "MINE"); run(8); CHECK(cv["cl_itemmod_code"].v == "CRASHED" && cv["cl_itemmod_enabled"].v == "1" && !fs::exists(dir / "own-item-mod.txt")); cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
+  // open with nothing changed: the camera, no new car
+  wish(""); run(1); CHECK(FROZEN == 1 && respawns == 0 && said("state") == "ready" && said("n") == "1" && said("body") == "100"); Vector a = view().location; run(1); CHECK(view().location.X != a.X); CHECK(std::abs(std::hypot(std::hypot(view().location.X - 100, view().location.Y - 200), view().location.Z - 32) - 330) < 2);
+  // body, items, paints: one new car, and the answer only once it is there
+  wish("body=4284\nitems=1:0,2:55\ncode=ABC+/=\n"); run(0.3); CHECK(respawns == 0 && said("n") == "1" && blue[0] == 4284); run(0.6); CHECK(respawns == 1 && said("n") == "2" && blue[0] == 4284 && orange[0] == 4284 && blue[1] == 0 && orange[2] == 55 && blue[3] == 103); CHECK(cv["cl_itemmod_code"].v == "ABC+/=" && cv["cl_itemmod_enabled"].v == "1" && text("own-item-mod.txt") == "0\tMINE\nend\n");
+  // pointing across several items: one new car for the last
+  for (int i = 0; i < 4; i++) { wish("body=4284\nitems=1:0,2:" + std::to_string(60 + i) + "\ncode=ABC\n"); run(0.15); } run(1); CHECK(respawns == 2 && blue[2] == 63);
+  // a skin: no new car, each picture in its place; another; none
+  const std::string same = "body=4284\nitems=1:0,2:63\ncode=ABC\n"; wish(same + "skin=full\n"); run(0.3); CHECK(respawns == 2 && dressed() == "Diffuse:1024 Skin:512 " && dressed(0) == "Diffuse:256 " && said("n") == std::to_string(n));
+  wish(same + "skin=one\n"); run(0.3); CHECK(dressed() == "Diffuse:2048 Skin:4 " && dressed(0) == ""); buildCar(); run(0.2); CHECK(dressed() == "Diffuse:2048 Skin:4 "); wish(same); run(0.3); CHECK(dressed() == "" && respawns == 2);
+  wish("body=4284\nitems=1:9,2:63\ncode=ABC\nskin=full\n"); run(1); CHECK(respawns == 3 && dressed() == "1_Diffuse_Skin:1024 2_Diffuse_Skin_Mask:512 Diffuse:1024 Skin:512 " && dressed(0) == "Diffuse:256 ");
+  // nothing from outside the skins folder, nothing half written
+  wish(same + "skin=..\n"); run(1); CHECK(dressed() == ""); file("wear.txt", "open=1\nn=999\ntime=" + std::to_string(time(nullptr)) + "\nbody=23\n"); run(1); CHECK(blue[0] == 4284);
+  // the view: dragged, and it stops turning by itself
+  file("view.txt", "0 14 330 .\n"); run(1); a = view().location; run(1); CHECK(std::abs(view().location.X - a.X) < 0.5); file("view.txt", "90 40 200 .\n"); run(2); CHECK(view().location.Z > 150 && std::abs(std::hypot(std::hypot(view().location.X - 100, view().location.Y - 200), view().location.Z - 32) - 200) < 2); file("view.txt", "x"); run(0.2);
+  // closed: everything as it was
+  wish("", false); run(1); CHECK(blue[0] == 100 && orange[0] == 77 && blue[1] == 101 && blue[2] == 102 && FROZEN == 0 && cv["cl_itemmod_code"].v == "MINE" && cv["cl_itemmod_enabled"].v == "0" && !fs::exists(dir / "own-item-mod.txt") && !fs::exists(dir / "now.txt")); int cars = respawns; run(2); CHECK(respawns == cars && cars == 5);
+  // the hub closed or crashed; free play left with the editor open: the settings go back at once
+  wish("items=2:9\ncode=Z\n"); run(1); CHECK(blue[2] == 9); wish("items=2:9\ncode=Z\n", true, 30); run(1); CHECK(blue[2] == 102 && cv["cl_itemmod_code"].v == "MINE");
+  wish("items=2:9\ncode=Z\nskin=one\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "Z"); FREEPLAY = false; CAR = 0; run(0.2); CHECK(cv["cl_itemmod_code"].v == "MINE" && !fs::exists(dir / "now.txt")); buildCar(); cars = respawns; run(1); CHECK(respawns == cars && dressed() == "");
+  FREEPLAY = true; for (int i = 0; i < 22; i++) blue[i] = orange[i] = 200 + i; PRI = make(L"PRI_TA", L"me2"); put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 });
+  wish("items=2:9\n"); run(1); CHECK(blue[2] == 9 && blue[3] == 203); p.cvarManager->cmd["garage_info"]({}); g.now = 0; CHECK(text("info.txt").find("MIC_Chassis") != std::string::npos);
+  p.onUnload(); CHECK(blue[2] == 202 && !g.hook && !g.frame); std::cout << "OK\n"; }

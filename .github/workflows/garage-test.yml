@@ -1,4 +1,4 @@
-name: Build Career Garage (test)
+name: Build Career Garage
 
 on:
   push:

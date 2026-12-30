@@ -1,11 +1,12 @@
-# Career Garage (test version)
+# Career Garage
 
-A BakkesMod plugin for a live car editor in free play: the car on a turntable, items that change on it at once, and your own
-pictures as skins. Only in free play and offline, and only you see it. This version is a test of the three hard parts.
+A BakkesMod plugin: the game's side of the live preset editor in the [Career Mode Modifier](https://github.com/r1nnit/Career-Mode-Modifier)
+for RL Career Hub. While that editor is open and you are in free play, a camera stands beside your car and the car wears what you point at
+in the hub: items, paints, colours, another body, a picture of your own as its skin. Only in free play, never online, and only you see it.
+Closing the editor gives your car, your camera and your BakkesMod item mod back as they were.
 
-- F6 console: `garage_test` runs everything in about half a minute, with a line on screen for each step, and puts your own car back at the end.
-- `garage_turn` turns the camera on or off, `garage_item <slot> <id>` changes an item, `garage_skin <picture.png>` puts on a
-  picture from `bakkesmod\data\rlcareermode\garage` (`garage_skin off` takes it off).
-- What it found is in `garage\log.txt` and `garage\info.txt`.
+The Modifier installs it. On its own it does nothing.
 
-`test/run.cpp` runs the logic without the game.
+- How the two talk is described at the top of `src/CareerGarage.cpp`.
+- F6 console: `garage_info` writes your car's materials to `bakkesmod\data\rlcareermode\garage\info.txt`; `log.txt` beside it says what the plugin did.
+- `test/run.cpp` runs the logic without the game.

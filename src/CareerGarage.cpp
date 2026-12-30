@@ -1,20 +1,21 @@
 // Career Garage - see CareerGarage.h.
-// Only ever in free play: nothing here runs in an online game, and only the player at this PC sees the change.
-// F6 console:
-//   garage_test                 the whole test, about half a minute, with a line on screen for each step
-//   garage_turn                 the turning camera on / off
-//   garage_item <slot> <id>     0 body, 1 decal, 2 wheels, 3 boost, 4 antenna, 5 topper ...
-//   garage_skin <picture.png>   a picture from bakkesmod\data\rlcareermode\garage on the car ("off" takes it off)
-//   garage_slots                the test picture on each of the car's texture places in turn, to see which is which
-//   garage_info                 writes the car's materials to garage\info.txt
+// The hub and this plugin talk through small text files in bakkesmod\data\rlcareermode\garage:
+//   wear.txt   hub -> game: what the car should wear, one "name=value" a line, "end" last
+//   view.txt   hub -> game: "<turn> <up> <zoom> ." while you drag the view in the hub
+//   now.txt    game -> hub: that this plugin is there, and the number of the change the car wears
+//   skins\<id>\body.png, mask.png, chassis.png   your own skins
+//   own-item-mod.txt   your BakkesMod item mod as it was, there only while the editor uses it (put back after a crash too)
+// F6 console: garage_info writes the car's materials to garage\info.txt.
 #include "CareerGarage.h"
-#include "test_picture.h"
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <fstream>
+#include <sstream>
 #include <windows.h>
 
-BAKKESMOD_PLUGIN(CareerGarage, "Career Garage (test)", "0.1.1", PLUGINTYPE_FREEPLAY)
+#define VERSION "0.2.0"
+BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
 constexpr uintptr_t OBJECT_FLAGS = 0x10;            // UObject, uint64
@@ -30,10 +31,16 @@ constexpr uintptr_t PRI_LOADOUTS = 0x5C8;           // APRI_TA::ClientLoadouts, 
 constexpr uintptr_t CAMERA_VIEW = 0x43C;            // ACamera::CameraCache.POV: place, direction, field of view
 static_assert(sizeof(POV) == 28, "the game's TPOV is 28 bytes");
 constexpr uintptr_t DYNAMIC_SIZE = 0x150, TEXTURE_SIZE = 0x1F0; // width and height of a Texture2DDynamic / Texture2D
-constexpr int BODY_OCTANE = 23, BODY_FENNEC = 4284;
 constexpr int SLOT_BODY = 0, SLOT_DECAL = 1, SLOTS_MAX = 32;
 constexpr size_t PICTURE_MAX = 32 * 1024 * 1024;
+constexpr size_t PICTURES_KEPT = 8;
 constexpr uint8_t PIXELS_ARGB = 2;                  // PF_A8R8G8B8
+constexpr long long HUB_GONE_S = 20;                // the hub writes every few seconds; after this it was closed or crashed
+constexpr int BUILD_WAIT_MS = 500;                  // the game loads a new item in this time, then the car is built with it
+const char *CAMERA = "Function TAGame.Camera_TA.UpdateCamera", *FRAME = "Function Engine.GameViewportClient.Tick";
+
+// 4 x 4, black: a paint mask with no paint, for a skin that is one picture
+static const uint8_t NO_PAINT[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x06, 0x00, 0x00, 0x00, 0xA9, 0xF1, 0x9E, 0x7E, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x60, 0x60, 0xF8, 0x8F, 0x86, 0x49, 0x15, 0x00, 0x00, 0x06, 0x5A, 0x0F, 0xF1, 0x51, 0x2F, 0x3B, 0x57, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
 
 static std::string narrow(const std::wstring& w) {
 	if (w.empty()) return {};
@@ -42,14 +49,14 @@ static std::string narrow(const std::wstring& w) {
 	WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
 	return s;
 }
-static bool number(const std::string& s, int& out) {
-	if (s.empty() || s.size() > 7 || s.find_first_not_of("0123456789") != std::string::npos) return false;
-	out = std::stoi(s);
-	return true;
-}
 static bool has(std::string text, const char* part) {
 	std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return (char)std::tolower(c); });
 	return text.find(part) != std::string::npos;
+}
+
+static long long whole(const std::string& s) { try { return std::stoll(s); } catch (...) { return 0; } }
+static bool plainName(const std::string& s) { // a folder of ours: nothing that could point anywhere else
+	return !s.empty() && s.size() <= 60 && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c < 128 && (std::isalnum(c) || c == ' ' || c == '_' || c == '-'); });
 }
 
 void CareerGarage::log(const std::string& m) {
@@ -63,13 +70,13 @@ void CareerGarage::onLoad() {
 	logFile = folder / "log.txt";
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
-	std::ofstream(logFile, std::ios::trunc) << "Career Garage 0.1.1\n";
-	if (!std::filesystem::exists(folder / "test.png", ec))
-		std::ofstream(folder / "test.png", std::ios::binary).write(reinterpret_cast<const char*>(TEST_PICTURE), sizeof(TEST_PICTURE));
+	std::ofstream(logFile, std::ios::trunc) << "Career Garage " VERSION "\n";
+	loadedAt = GetTickCount64();
 
 	std::string why;
-	if (!ue::init(why)) { log("off: " + why); return; }
+	if (!ue::init(why)) { log("off: " + why); tell("off"); return; }
 	clsDynamic = ue::findClass(L"Texture2DDynamic");
+	defaultDynamic = ue::findObject(L"Default__Texture2DDynamic");
 	fnCreate = ue::findFunction(L"Texture2DDynamic", L"Create");
 	fnPng = ue::findFunction(L"Texture2DDynamic", L"UpdateMipFromPNG");
 	fnGetMaterial = ue::findFunction(L"MeshComponent", L"GetMaterial");
@@ -78,92 +85,180 @@ void CareerGarage::onLoad() {
 	fnRespawn = ue::findFunction(L"Car_TA", L"RespawnInPlace");
 	nameLoadouts = ue::findName(L"ClientLoadouts");
 	const std::pair<const char*, bool> need[] = {
-		{ "Texture2DDynamic", clsDynamic != nullptr }, { "Create", fnCreate != nullptr }, { "UpdateMipFromPNG", fnPng != nullptr },
+		{ "Texture2DDynamic", defaultDynamic != nullptr }, { "Create", fnCreate != nullptr }, { "UpdateMipFromPNG", fnPng != nullptr },
 		{ "GetMaterial", fnGetMaterial != nullptr }, { "SetTextureParameterValue", fnSetTexture != nullptr },
 		{ "ReplicatedEvent", fnReplicated != nullptr }, { "RespawnInPlace", fnRespawn != nullptr }, { "ClientLoadouts", nameLoadouts.valid() } };
 	bool all = true;
 	for (auto& n : need) if (!n.second) { log(std::string("not found in the game: ") + n.first); all = false; }
-	if (!all) { log("off"); return; }
+	if (!all) { log("off"); tell("off"); return; }
 	ready = true;
 
-	gameWrapper->HookEventWithCallerPost<ActorWrapper>("Function TAGame.Camera_TA.UpdateCamera",
-		[this](ActorWrapper caller, void*, std::string) {
-			const unsigned long long now = GetTickCount64();
-			if (turning && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
-			if (skin && now - lastSkin > 200) {
-				// a new car (respawn, another body) comes with fresh materials: put the picture on again
-				lastSkin = now;
-				if (!allowed()) return;
-				const uintptr_t material = manual ? 0 : skinMaterial(carMesh());
-				if (material && !wears(material, skin) && material != refusedBy && wearSkin(material, skin, skinOnly) <= 0) refusedBy = material;
-			}
-		});
-
-	auto onGame = [this](std::function<void()> what) {
-		gameWrapper->Execute([this, what](GameWrapper*) { if (allowed()) what(); else log("only in free play"); });
-	};
-	cvarManager->registerNotifier("garage_test", [this, onGame](std::vector<std::string>) { onGame([this] { test(); }); }, "Career Garage: the whole test", PERMISSION_ALL);
-	cvarManager->registerNotifier("garage_info", [this, onGame](std::vector<std::string>) { onGame([this] { info(); }); }, "Career Garage: write down the car's materials", PERMISSION_ALL);
-	cvarManager->registerNotifier("garage_slots", [this, onGame](std::vector<std::string>) { onGame([this] { eachSlot(); }); }, "Career Garage: the test picture on each texture place", PERMISSION_ALL);
-	cvarManager->registerNotifier("garage_turn", [this, onGame](std::vector<std::string>) { onGame([this] { turntable(!turning); }); }, "Career Garage: turning camera on / off", PERMISSION_ALL);
-	cvarManager->registerNotifier("garage_item", [this, onGame](std::vector<std::string> a) {
-		int slot = 0, id = 0;
-		if (a.size() < 3 || !number(a[1], slot) || !number(a[2], id)) { log("garage_item <slot> <id>"); return; }
-		onGame([this, slot, id] { if (setProduct(slot, id)) rebuildCar(); });
-	}, "Career Garage: garage_item <slot> <product id>", PERMISSION_ALL);
-	cvarManager->registerNotifier("garage_skin", [this, onGame](std::vector<std::string> a) {
-		if (a.size() < 2) { log("garage_skin <picture.png> [texture place], or garage_skin off"); return; }
-		const std::string file = a[1], place = a.size() > 2 ? a[2] : "";
-		onGame([this, file, place] {
-			if (skin) keep(skin, false);
-			skin = refusedBy = 0;
-			if (file == "off") { rebuildCar(); return; }
-			// a plain file name in the garage folder, nothing outside it
-			const std::filesystem::path name = std::filesystem::path(file).filename();
-			skinOnly = place;
-			skin = loadPicture(folder / name);
-		});
-	}, "Career Garage: garage_skin <picture.png>", PERMISSION_ALL);
+	gameWrapper->HookEventWithCallerPost<ActorWrapper>(CAMERA, [this](ActorWrapper caller, void*, std::string) {
+		look();
+		if (editing && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
+	});
+	// also where no camera is drawn (the menu): that is where the editor ends when you leave free play
+	gameWrapper->HookEventPost(FRAME, [this](std::string) { idle(); });
+	cvarManager->registerNotifier("garage_info", [this](std::vector<std::string>) {
+		gameWrapper->Execute([this](GameWrapper*) { if (inFreeplay() && hasCar()) info(); else log("only in free play"); });
+	}, "Career Garage: write down the car's materials", PERMISSION_ALL);
 	log("ready");
 }
 
 void CareerGarage::onUnload() {
 	if (!ready) return;
-	gameWrapper->UnhookEventPost("Function TAGame.Camera_TA.UpdateCamera");
-	if (turning) turntable(false);
-	if (skin) keep(skin, false);
+	gameWrapper->UnhookEventPost(CAMERA);
+	gameWrapper->UnhookEventPost(FRAME);
+	if (editing) close();
+	for (auto& l : loaded) keep(l.texture, false);
+	std::error_code ec;
+	std::filesystem::remove(folder / "now.txt", ec);
 }
 
-bool CareerGarage::allowed() {
-	return ready && gameWrapper->IsInFreeplay() && !gameWrapper->IsInOnlineGame() && !gameWrapper->GetLocalCar().IsNull();
+bool CareerGarage::inFreeplay() { return ready && gameWrapper->IsInFreeplay() && !gameWrapper->IsInOnlineGame(); }
+bool CareerGarage::hasCar() { CarWrapper car = gameWrapper->GetLocalCar(); return !car.IsNull() && !car.GetPRI().IsNull(); }
+
+// ---- the hub's wishes -------------------------------------------------------------------------------------------
+
+// every frame, in the menu too
+void CareerGarage::idle() {
+	if (editing) { if (!inFreeplay()) close(); return; }
+	// after a crash: by now BakkesMod has read its own settings, so what is put back here stays
+	if (loadedAt && GetTickCount64() - loadedAt > 8000) { loadedAt = 0; ownItemModBack(); }
+}
+
+// every frame of the camera
+void CareerGarage::look() {
+	const unsigned long long t = GetTickCount64();
+	if (t - lastLook < (editing ? 30u : 250u) || !inFreeplay()) return;
+	lastLook = t;
+	Wish w;
+	const bool read = readWish(w);
+	const bool wanted = read ? w.open && std::time(nullptr) - w.time < HUB_GONE_S : editing && std::time(nullptr) - now.time < HUB_GONE_S;
+	if (!wanted) { if (editing) close(); return; }
+	if (!hasCar()) { if (t - lastTell > 1000) { lastTell = t; tell("nocar"); } return; }
+	if (!editing) { open(); now = Wish(); now.time = std::time(nullptr); }
+	readView();
+
+	if (read) {
+		if (w.n != now.n) { now = w; pending = true; if (dress(w)) askRebuild(BUILD_WAIT_MS); }
+		else { now.time = w.time; now.beside = w.beside; }
+	}
+	if (rebuildAt && t >= rebuildAt) { rebuildAt = 0; rebuildCar(); }
+	else if (t - lastFreeze > 300) { lastFreeze = t; CarWrapper car = gameWrapper->GetLocalCar(); car.Stop(); car.SetFrozen(1); }
+	if (!rebuildAt) {
+		const bool check = t - lastCheck > 300;
+		if (check) lastCheck = t;
+		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn())) skinOn();
+		if (pending) { pending = false; doneN = now.n; lastTell = 0; }
+	}
+	if (t - lastTell > 1000) { lastTell = t; tell("ready"); }
+}
+
+void CareerGarage::tell(const char* state) {
+	const auto list = editing ? products(0) : ue::TArray<int32_t>{};
+	int32_t body = 0;
+	if (list.count > 0) ue::read(reinterpret_cast<uintptr_t>(list.data), body);
+	std::ofstream out(folder / "now.txt", std::ios::trunc);
+	out << "version=" VERSION "\nstate=" << state << "\nn=" << doneN << "\ntime=" << (long long)std::time(nullptr) << "\nbody=" << body << "\nend\n";
+}
+
+bool CareerGarage::readWish(Wish& out) {
+	std::ifstream in(folder / "wear.txt", std::ios::binary);
+	std::string line;
+	bool complete = false;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line == "end") { complete = true; break; }
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+		if (key == "open") out.open = value == "1";
+		else if (key == "beside") out.beside = value == "1";
+		else if (key == "n") out.n = whole(value);
+		else if (key == "time") out.time = whole(value);
+		else if (key == "body") out.body = (int)whole(value);
+		else if (key == "skin") out.skin = plainName(value) ? value : "";
+		else if (key == "code") { if (value.size() < 1000 && value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-") == std::string::npos) out.code = value; }
+		else if (key == "items") {
+			std::stringstream list(value);
+			std::string one;
+			while (std::getline(list, one, ',')) {
+				const size_t c = one.find(':');
+				if (c == std::string::npos) continue;
+				const long long slot = whole(one.substr(0, c)), id = whole(one.substr(c + 1));
+				if (slot > SLOT_BODY && slot < SLOTS_MAX && id >= 0 && id < 65536) out.items[(int)slot] = (int)id;
+			}
+		}
+	}
+	return complete;   // without "end" the hub is still writing it: next time
+}
+
+void CareerGarage::open() {
+	editing = true;
+	moved = false;
+	turn = turnNow = 210.f; up = upNow = 14.f; away = awayNow = 330.f; viewTurn = 0.f;
+	lastFrame = GetTickCount64();
+	ownPri = 0;
+	doneN = 0;
+	std::error_code ec;
+	std::filesystem::remove(folder / "view.txt", ec);
+	log("editor open");
+}
+
+// everything as it was: also when free play was left, where the car is gone already
+void CareerGarage::close() {
+	skinOff();
+	skinWorn.clear();
+	const bool car = inFreeplay() && hasCar();
+	Wish mine;
+	bool changedAny = modOurs;
+	ownItemModBack();
+	if (car) {
+		changedAny = dress(mine) || changedAny;
+		if (changedAny || rebuildAt) rebuildCar();
+		gameWrapper->GetLocalCar().SetFrozen(0);
+	}
+	editing = pending = false;
+	rebuildAt = 0;
+	ownPri = 0;
+	std::error_code ec;
+	std::filesystem::remove(folder / "now.txt", ec);
+	log("editor closed");
 }
 
 // ---- the camera -------------------------------------------------------------------------------------------------
 
-void CareerGarage::turntable(bool on) {
-	turning = on;
-	lastTick = GetTickCount64();
-	CarWrapper car = gameWrapper->GetLocalCar();
-	if (!car.IsNull()) { if (on) car.Stop(); car.SetFrozen(on ? 1 : 0); }
-	log(on ? "camera: turning" : "camera: back to normal");
+void CareerGarage::readView() {
+	std::ifstream in(folder / "view.txt");
+	float a = 0, b = 0, c = 0;
+	std::string end;
+	if (!(in >> a >> b >> c >> end) || end != "." || !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) return;
+	if (!moved) { moved = true; turn = turnNow; viewTurn = 0.f; }
+	turn += a - viewTurn;           // the hub counts from where the editor opened
+	viewTurn = a;
+	up = std::clamp(b, 2.f, 70.f);
+	away = std::clamp(c, 170.f, 600.f);
 }
 
 void CareerGarage::placeCamera(CameraWrapper camera) {
-	if (!gameWrapper->IsInFreeplay()) { turning = false; return; }
+	if (!inFreeplay() || camera.IsNull()) return;
 	CarWrapper car = gameWrapper->GetLocalCar();
-	if (car.IsNull() || camera.IsNull()) return;
-	const unsigned long long now = GetTickCount64();
-	angle = std::fmod(angle + 24.f * (float)std::min<unsigned long long>(now - lastTick, 100) / 1000.f, 360.f);
-	lastTick = now;
+	if (car.IsNull()) return;
+	const unsigned long long t = GetTickCount64();
+	const float s = (float)std::min<unsigned long long>(t - lastFrame, 100) / 1000.f, ease = 1.f - std::exp(-14.f * s);
+	lastFrame = t;
+	if (!moved) turn += 12.f * s;   // turns by itself until you take the view
+	turnNow += (turn - turnNow) * ease; upNow += (up - upNow) * ease; awayNow += (away - awayNow) * ease;
 
-	constexpr float PI = 3.14159265f, DISTANCE = 330.f, HEIGHT = 95.f, FOV = 60.f;
+	constexpr float PI = 3.14159265f, FOV = 60.f;
 	const Vector at = car.GetLocation();
-	const float a = angle * PI / 180.f;
-	const Vector from(at.X + std::cos(a) * DISTANCE, at.Y + std::sin(a) * DISTANCE, at.Z + HEIGHT);
-	const float yaw = std::atan2(at.Y - from.Y, at.X - from.X);
-	const float pitch = std::atan2(at.Z + 15.f - from.Z, DISTANCE);
-	// 32768 is half a turn. Looking a little to the car's right leaves it on the left, clear of the editor's panel.
-	const Rotator look((int)(pitch / PI * 32768.f), (int)((yaw / PI) * 32768.f + 2300.f), 0);
+	const float a = turnNow * PI / 180.f, h = upNow * PI / 180.f, flat = awayNow * std::cos(h);
+	const Vector from(at.X + std::cos(a) * flat, at.Y + std::sin(a) * flat, at.Z + 15.f + awayNow * std::sin(h));
+	const float yaw = std::atan2(at.Y - from.Y, at.X - from.X), pitch = std::atan2(at.Z + 15.f - from.Z, flat);
+	// 32768 is half a turn. Looking to the car's right leaves it in the left half, clear of the hub.
+	const float aside = now.beside ? 2700.f : 0.f;
+	const Rotator look((int)(pitch / PI * 32768.f), (int)(yaw / PI * 32768.f + aside), 0);
 	POV pov;
 	pov.location = from; pov.rotation = look; pov.FOV = FOV;
 	camera.SetPOV(pov);
@@ -173,51 +268,99 @@ void CareerGarage::placeCamera(CameraWrapper camera) {
 
 // ---- items ------------------------------------------------------------------------------------------------------
 
-// The player's own list of product ids, one a team. The next car that is built reads it.
-// both sides have a loadout of their own: 0 blue, 1 orange
-int CareerGarage::productAt(int team, int slot) {
-	CarWrapper car = gameWrapper->GetLocalCar();
-	if (car.IsNull()) return -1;
-	PriWrapper pri = car.GetPRI();
+// The player's own list of product ids, one a side (0 blue, 1 orange). The next car that is built reads it.
+ue::TArray<int32_t> CareerGarage::products(int team) {
 	ue::TArray<int32_t> list{};
-	int32_t id = -1;
-	if (pri.IsNull() || !ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= slot || list.count > SLOTS_MAX * 2) return -1;
-	return ue::read(reinterpret_cast<uintptr_t>(list.data + slot), id) ? id : -1;
+	CarWrapper car = gameWrapper->GetLocalCar();
+	if (car.IsNull()) return list;
+	PriWrapper pri = car.GetPRI();
+	if (pri.IsNull() || !ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= SLOT_DECAL || list.count > SLOTS_MAX * 2) return {};
+	return list;
 }
 
-bool CareerGarage::setProduct(int slot, int id, int only) {
-	CarWrapper car = gameWrapper->GetLocalCar();
-	PriWrapper pri = car.GetPRI();
-	if (pri.IsNull() || slot < 0 || slot >= SLOTS_MAX) return false;
-	int written = 0;
+// Free play started again makes a new player with your own items, so they are read again.
+void CareerGarage::rememberOwn() {
+	const uintptr_t pri = gameWrapper->GetLocalCar().GetPRI().memory_address;
+	if (pri == ownPri) return;
+	ownPri = pri;
 	for (int team = 0; team < 2; team++) {
-		if (only >= 0 && team != only) continue;
-		ue::TArray<int32_t> list{};
-		if (!ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= slot || list.count > SLOTS_MAX * 2) continue;
-		int32_t before = 0;
-		if (!ue::read(reinterpret_cast<uintptr_t>(list.data + slot), before)) continue;
-		if (ue::write(list.data + slot, &id, sizeof(id))) { written++; log("team " + std::to_string(team) + " slot " + std::to_string(slot) + ": " + std::to_string(before) + " -> " + std::to_string(id)); }
+		own[team].clear();
+		const auto list = products(team);
+		for (int i = 0; i < list.count; i++) { int32_t id = 0; if (!ue::read(reinterpret_cast<uintptr_t>(list.data + i), id)) { own[team].clear(); break; } own[team].push_back(id); }
 	}
-	if (!written) log("the player's item list was not where it should be");
-	return written > 0;
+	if (own[0].empty() && own[1].empty()) log("the player's item list was not where it should be");
+}
+
+// true: the car has to be built again
+bool CareerGarage::dress(const Wish& w) {
+	rememberOwn();
+	bool change = false;
+	for (int team = 0; team < 2; team++) {
+		const auto list = products(team);
+		if (!list.count || list.count != (int32_t)own[team].size()) continue;
+		for (int slot = 0; slot < list.count && slot < SLOTS_MAX; slot++) {
+			const auto it = w.items.find(slot);
+			const int32_t want = slot == SLOT_BODY ? (w.body > 0 ? w.body : own[team][slot]) : it != w.items.end() ? it->second : own[team][slot];
+			int32_t there = 0;
+			if (!ue::read(reinterpret_cast<uintptr_t>(list.data + slot), there) || there == want) continue;
+			change = ue::write(list.data + slot, &want, sizeof(want)) || change;
+		}
+	}
+	return itemMod(w.code) || change;
+}
+
+// Paints and colours are not in that list: BakkesMod's own item mod puts them on. Yours is kept in a file first.
+bool CareerGarage::itemMod(const std::string& code) {
+	if (code.empty()) { const bool was = modOurs; if (was) ownItemModBack(); return was; }
+	if (modOurs && modNow == code) return false;
+	CVarWrapper on = cvarManager->getCvar("cl_itemmod_enabled"), text = cvarManager->getCvar("cl_itemmod_code");
+	if (!on || !text) { if (modNow != "none") log("BakkesMod's item mod is not there: no paints"); modNow = "none"; return false; }
+	if (!modOurs) {
+		if (std::error_code ec; std::filesystem::exists(folder / "own-item-mod.txt", ec)) ownItemModBack();   // left from a crash: that one is yours
+		modCode = std::string(on.getBoolValue() ? "1" : "0") + "\t" + text.getStringValue();
+		std::ofstream out(folder / "own-item-mod.txt", std::ios::trunc);
+		out << modCode << "\nend\n";
+		out.close();
+		if (!out) { log("your item mod could not be kept, so it is left alone: no paints"); return false; }
+		modOurs = true;
+	}
+	modNow = code;
+	text.setValue(code);
+	on.setValue(1);
+	return true;
+}
+
+void CareerGarage::ownItemModBack() {
+	const auto file = folder / "own-item-mod.txt";
+	std::string mine = modOurs ? modCode : "";
+	if (!modOurs) { std::string end; std::ifstream in(file); if (!in || !std::getline(in, mine) || !std::getline(in, end) || end != "end") mine.clear(); }
+	if (mine.size() >= 2) {
+		CVarWrapper on = cvarManager->getCvar("cl_itemmod_enabled"), text = cvarManager->getCvar("cl_itemmod_code");
+		if (!on || !text) return;
+		text.setValue(mine.substr(2));
+		on.setValue(mine[0] == '1' ? 1 : 0);
+		log("your item mod is back");
+	}
+	modOurs = false;
+	modNow.clear();
+	std::error_code ec;
+	std::filesystem::remove(file, ec);
+}
+
+// tells the game the list changed, so it loads the new items; the car is built with them a moment later
+void CareerGarage::askRebuild(int ms) {
+	struct { ue::FName name; uint8_t more[24]; } params{ nameLoadouts, {} };
+	if (!ue::processEvent(reinterpret_cast<void*>(gameWrapper->GetLocalCar().GetPRI().memory_address), fnReplicated, &params)) log("the game did not take the new list");
+	rebuildAt = GetTickCount64() + ms;
 }
 
 void CareerGarage::rebuildCar() {
-	CarWrapper car = gameWrapper->GetLocalCar();
-	PriWrapper pri = car.GetPRI();
-	if (pri.IsNull()) return;
-	// tells the game the list changed, so it loads the new items first
-	struct { ue::FName name; } changed{ nameLoadouts };
-	if (!ue::processEvent(reinterpret_cast<void*>(pri.memory_address), fnReplicated, &changed)) log("the game did not take the new list");
-	gameWrapper->SetTimeout([this](GameWrapper*) {
-		if (!allowed()) return;
-		uint8_t params[64] = {};
-		if (!ue::processEvent(reinterpret_cast<void*>(gameWrapper->GetLocalCar().memory_address), fnRespawn, params)) log("the car could not be built again");
-		if (turning) gameWrapper->SetTimeout([this](GameWrapper*) {
-			CarWrapper fresh = gameWrapper->GetLocalCar();
-			if (turning && !fresh.IsNull()) { fresh.Stop(); fresh.SetFrozen(1); }
-		}, 0.3f);
-	}, 0.7f);
+	if (!hasCar()) return;
+	forgetChanged();                 // the old car's materials go with it
+	skinnedMesh = 0;
+	uint8_t params[64] = {};
+	if (!ue::processEvent(reinterpret_cast<void*>(gameWrapper->GetLocalCar().memory_address), fnRespawn, params)) log("the car could not be built again");
+	lastFreeze = GetTickCount64();
 }
 
 // ---- the skin ---------------------------------------------------------------------------------------------------
@@ -233,10 +376,10 @@ static uintptr_t materialAt(void* fn, uintptr_t mesh, int index) {
 	return ue::processEvent(reinterpret_cast<void*>(mesh), fn, &params) ? params.result : 0;
 }
 
-uintptr_t CareerGarage::skinMaterial(uintptr_t mesh) {
+uintptr_t CareerGarage::materialOf(uintptr_t mesh, uintptr_t indexAt) {
 	uintptr_t body = 0;
 	int32_t index = -1;
-	if (!mesh || !ue::read(mesh + CARMESH_BODY, body) || !body || !ue::read(body + BODY_SKIN_INDEX, index) || index < 0 || index > 32) return 0;
+	if (!mesh || !ue::read(mesh + CARMESH_BODY, body) || !body || !ue::read(body + indexAt, index) || index < 0 || index > 32) return 0;
 	const uintptr_t material = materialAt(fnGetMaterial, mesh, index);
 	return material && ue::className(reinterpret_cast<void*>(material)) == L"MaterialInstanceConstant" ? material : 0;
 }
@@ -264,92 +407,109 @@ std::vector<TextureSlot> CareerGarage::texturesOf(uintptr_t material) {
 	return out;
 }
 
-void CareerGarage::keep(uintptr_t object, bool on) {
+// true: this changed it
+bool CareerGarage::keep(uintptr_t object, bool on) {
 	uint64_t flags = 0;
-	if (!object || !ue::read(object + OBJECT_FLAGS, flags)) return;
+	if (!object || !ue::read(object + OBJECT_FLAGS, flags) || ((flags & KEEP_FLAG) != 0) == on) return false;
 	flags = on ? (flags | KEEP_FLAG) : (flags & ~KEEP_FLAG);
-	ue::write(reinterpret_cast<void*>(object + OBJECT_FLAGS), &flags, sizeof(flags));
+	return ue::write(reinterpret_cast<void*>(object + OBJECT_FLAGS), &flags, sizeof(flags));
 }
 
-// A PNG as one of the game's own textures. The size is read from the file first: a texture is made at one size.
-uintptr_t CareerGarage::loadPicture(const std::filesystem::path& file) {
-	std::ifstream in(file, std::ios::binary | std::ios::ate);
-	const std::string name = file.filename().string();
-	if (!in) { log(name + ": not in the garage folder"); return 0; }
-	const std::streamoff size = in.tellg();
-	if (size < 33 || (size_t)size > PICTURE_MAX) { log(name + ": not a picture this can use (32 MB at most)"); return 0; }
-	std::vector<uint8_t> bytes((size_t)size);
-	in.seekg(0);
-	in.read(reinterpret_cast<char*>(bytes.data()), size);
+// The size is read from the picture first: a texture is made at one size.
+uintptr_t CareerGarage::makeTexture(std::vector<uint8_t>& png, const std::string& name) {
 	static const uint8_t PNG[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	if (!std::equal(PNG, PNG + 8, bytes.begin())) { log(name + ": not a PNG"); return 0; }
-	auto be = [&](size_t at) { return (int)((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]); };
+	if (png.size() < 33 || !std::equal(PNG, PNG + 8, png.begin())) { log(name + ": not a PNG"); return 0; }
+	auto be = [&](size_t at) { return (int)((png[at] << 24) | (png[at + 1] << 16) | (png[at + 2] << 8) | png[at + 3]); };
 	const int width = be(16), height = be(20);
 	if (width < 4 || height < 4 || width > 4096 || height > 4096) { log(name + ": " + std::to_string(width) + "x" + std::to_string(height) + " is outside 4 to 4096"); return 0; }
-
-	struct Make { int32_t x, y; uint8_t format; uint8_t pad[3]; uint32_t resolve; uintptr_t result; };
-	Make make{};
-	// a static function: which object it is asked through should not matter, but the game ignored it on the class (0.1.0, 2026-12-29)
-	const std::pair<const char*, void*> through[] = { { "default object", ue::findObject(L"Default__Texture2DDynamic") }, { "class", clsDynamic },
-		{ "car mesh", reinterpret_cast<void*>(carMesh()) }, { "material", reinterpret_cast<void*>(skinMaterial(carMesh())) } };
-	for (auto& t : through) {
-		if (make.result) break;
-		if (!t.second) { log(std::string("texture through the ") + t.first + ": there is none"); continue; }
-		make = Make{ width, height, PIXELS_ARGB, {}, 0, 0 };
-		const bool ran = ue::processEvent(t.second, fnCreate, &make);
-		const std::string cls = make.result ? narrow(ue::className(reinterpret_cast<void*>(make.result))) : "";
-		log(std::string("texture through the ") + t.first + ": " + (!ran ? "failed" : make.result ? cls : "nothing"));
-		if (cls != "Texture2DDynamic") make.result = 0;
-	}
-	if (!make.result) { log("the game did not make a texture"); tellAbout(); return 0; }
+	// asked through the class's default object: on the class itself the game does nothing (0.1.0 in the game, 2026-12-29)
+	struct { int32_t x, y; uint8_t format; uint8_t pad[3]; uint32_t resolve; uintptr_t result; } make{ width, height, PIXELS_ARGB, {}, 0, 0 };
+	if (!ue::processEvent(defaultDynamic, fnCreate, &make) || !make.result || ue::className(reinterpret_cast<void*>(make.result)) != L"Texture2DDynamic") { log(name + ": the game did not make a texture"); return 0; }
 	keep(make.result, true);
-	struct { int32_t mip; int32_t pad; ue::TArray<uint8_t> data; } fill{ 0, 0, { bytes.data(), (int32_t)bytes.size(), (int32_t)bytes.size() } };
-	if (!ue::processEvent(reinterpret_cast<void*>(make.result), fnPng, &fill)) { log("the game did not read the picture"); keep(make.result, false); return 0; }
-	int32_t got[2] = {};
-	ue::read(reinterpret_cast<const void*>(make.result + DYNAMIC_SIZE), got, sizeof(got));
-	log(name + ": texture ready, " + std::to_string(got[0]) + "x" + std::to_string(got[1]));
+	struct { int32_t mip; int32_t pad; ue::TArray<uint8_t> data; } fill{ 0, 0, { png.data(), (int32_t)png.size(), (int32_t)png.size() } };
+	if (!ue::processEvent(reinterpret_cast<void*>(make.result), fnPng, &fill)) { log(name + ": the game did not read the picture"); keep(make.result, false); return 0; }
 	return make.result;
 }
 
-// what the game has for making textures: only written when it did not work
-void CareerGarage::tellAbout() {
-	std::ofstream out(folder / "textures.txt", std::ios::trunc);
-	auto raw = [&](void* object, int from, int to) { for (int at = from; at < to; at += 4) { uint32_t v = 0; if (!ue::read(reinterpret_cast<uintptr_t>(object) + at, v)) break; char b[24]; snprintf(b, sizeof(b), " %02X:%X", at, v); out << b; } out << "\n"; };
-	for (void* f : { fnCreate, fnPng, fnSetTexture, fnGetMaterial }) {
-		out << "function " << narrow(ue::objectName(f)) << " in " << narrow(ue::objectName(ue::outerOf(f))) << "\n ";
-		raw(f, 0x58, 0x160);
-		for (void* p : ue::inside(f)) { out << "  " << narrow(ue::className(p)) << " " << narrow(ue::objectName(p)) << "\n   "; raw(p, 0x58, 0xC0); }
+// "" is the mask with no paint. The last few stay ready, so pointing from skin to skin is quick.
+uintptr_t CareerGarage::picture(const std::filesystem::path& file) {
+	std::error_code ec;
+	const std::string key = file.empty() ? "" : file.string();
+	const long long stamp = key.empty() ? 0 : (long long)std::filesystem::last_write_time(file, ec).time_since_epoch().count();
+	if (ec) return 0;
+	for (size_t i = 0; i < loaded.size(); i++) if (loaded[i].file == key && loaded[i].stamp == stamp) { std::rotate(loaded.begin() + i, loaded.begin() + i + 1, loaded.end()); return loaded.back().texture; }
+	std::vector<uint8_t> bytes(NO_PAINT, NO_PAINT + sizeof(NO_PAINT));
+	if (!key.empty()) {
+		std::ifstream in(file, std::ios::binary | std::ios::ate);
+		const std::streamoff size = in ? (std::streamoff)in.tellg() : 0;
+		if (size <= 0 || (size_t)size > PICTURE_MAX) return 0;
+		bytes.resize((size_t)size);
+		in.seekg(0);
+		in.read(reinterpret_cast<char*>(bytes.data()), size);
 	}
-	out << "\ninside Texture2DDynamic\n";
-	for (void* o : ue::inside(clsDynamic)) out << "  " << narrow(ue::className(o)) << " " << narrow(ue::objectName(o)) << "\n";
-	for (const wchar_t* part : { L"PNG", L"JPEG", L"CreateTexture", L"LoadTexture", L"Texture2DDynamic", L"DynamicTexture" })
-		for (void* f : ue::functionsWith(part)) { out << narrow(ue::objectName(ue::outerOf(f))) << "." << narrow(ue::objectName(f)) << " ("; for (void* p : ue::inside(f)) out << " " << narrow(ue::className(p)) << " " << narrow(ue::objectName(p)) << ";"; out << " )\n"; }
-	log("textures.txt written");
+	const uintptr_t texture = makeTexture(bytes, key.empty() ? "mask" : file.parent_path().filename().string() + "/" + file.filename().string());
+	if (!texture) return 0;
+	loaded.push_back({ key, stamp, texture });
+	if (loaded.size() > PICTURES_KEPT) { keep(loaded.front().texture, false); loaded.erase(loaded.begin()); }
+	return texture;
 }
 
-bool CareerGarage::wears(uintptr_t material, uintptr_t texture) {
-	for (auto& t : texturesOf(material)) if (t.texture == texture) return true;
-	return false;
-}
-
-// only = "" puts it on the places that hold the car's look (their name says "diffuse"), else on that one place
-int CareerGarage::wearSkin(uintptr_t material, uintptr_t texture, const std::string& only) {
-	int done = 0;
+void CareerGarage::put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&)) {
+	if (!material || !texture) return;
 	for (auto& t : texturesOf(material)) {
-		if (only.empty() ? !has(t.text, "diffuse") : t.text != only) continue;
+		if (!fits(t.text) || t.texture == texture) continue;
 		struct { ue::FName name; uintptr_t value; } params{ t.name, texture };
-		if (ue::processEvent(reinterpret_cast<void*>(material), fnSetTexture, &params)) { done++; log("picture on \"" + t.text + "\""); }
+		if (ue::processEvent(reinterpret_cast<void*>(material), fnSetTexture, &params)) changed.push_back({ material, t.name, t.texture, texture, keep(t.texture, true) }); // kept, or the game could clean it up meanwhile
 	}
-	if (!done) log("no texture place for the picture on this car (see garage_info)");
-	return done;
 }
 
-// ---- the test ---------------------------------------------------------------------------------------------------
+void CareerGarage::skinOff() {
+	if (skinnedMesh && carMesh() == skinnedMesh) {
+		for (auto& c : changed) {
+			struct { ue::FName name; uintptr_t value; } params{ c.name, c.before };
+			ue::processEvent(reinterpret_cast<void*>(c.material), fnSetTexture, &params);
+		}
+	}
+	forgetChanged();
+}
+void CareerGarage::forgetChanged() {
+	for (auto& c : changed) if (c.kept) keep(c.before, false);
+	changed.clear();
+}
+// the game can put a car's own look back on the same car, when an item finished loading late
+bool CareerGarage::stillOn() {
+	return std::all_of(changed.begin(), changed.end(), [this](const Changed& c) { for (auto& t : texturesOf(c.material)) if (t.name.index == c.name.index && t.texture == c.ours) return true; return false; });
+}
+
+// A new car (a respawn, another body) comes with fresh materials, so this runs again for each one.
+void CareerGarage::skinOn() {
+	const uintptr_t mesh = carMesh();
+	skinOff();
+	skinnedMesh = mesh;
+	const bool said = skinWorn == now.skin;
+	skinWorn = now.skin;
+	if (!mesh || now.skin.empty()) return;
+	const auto dir = folder / "skins" / now.skin;
+	std::error_code ec;
+	const bool hasMask = std::filesystem::exists(dir / "mask.png", ec), hasChassis = std::filesystem::exists(dir / "chassis.png", ec), hasBody = std::filesystem::exists(dir / "body.png", ec);
+	const uintptr_t paint = materialOf(mesh, BODY_SKIN_INDEX);
+	if (!paint) { skinnedMesh = 0; return; }   // the body is still loading: again in a moment
+	// the names Rocket League uses: "Diffuse" and "1_Diffuse_Skin" are the look, "Skin" and "2_Diffuse_Skin_Mask" say where paint goes
+	const auto look = [](const std::string& n) { return has(n, "diffuse") && !has(n, "mask"); };
+	const auto where = [](const std::string& n) { return n == "Skin" || has(n, "skin_mask"); };
+	if (hasBody) put(paint, picture(dir / "body.png"), look);
+	if (hasMask) put(paint, picture(dir / "mask.png"), where);
+	else if (hasBody && !hasChassis) put(paint, picture({}), where);   // one picture: it is the whole look
+	if (hasChassis) put(materialOf(mesh, BODY_SKIN_INDEX + 8), picture(dir / "chassis.png"), [](const std::string& n) { return n == "Diffuse"; });
+	if (!said) { std::string names; for (auto& c : changed) names += " " + narrow(ue::nameOf(c.name.index)); log("skin " + now.skin + ":" + (names.empty() ? " no place for it on this car" : names)); }
+}
+
+// ---- for a report -----------------------------------------------------------------------------------------------
 
 void CareerGarage::info() {
 	const uintptr_t mesh = carMesh();
 	if (!mesh) { log("no car mesh"); return; }
-	std::ofstream out(folder / "info.txt", std::ios::app);
+	std::ofstream out(folder / "info.txt", std::ios::trunc);
 	uintptr_t assets[3] = {};
 	ue::read(reinterpret_cast<const void*>(mesh + CARMESH_BODY), assets, sizeof(assets));
 	int32_t indices[4] = { -1, -1, -1, -1 };
@@ -389,53 +549,3 @@ void CareerGarage::info() {
 	log("info.txt written");
 }
 
-// One step after another, so a video or a few screenshots show which part works
-void CareerGarage::test() {
-	auto at = [this](float seconds, const std::string& text, std::function<void()> what) {
-		gameWrapper->SetTimeout([this, text, what](GameWrapper*) {
-			if (!allowed()) return;
-			log("test: " + text);
-			gameWrapper->Toast("Career Garage", text, "default", 4.f);
-			what();
-		}, seconds);
-	};
-	at(0.1f, "1. The camera turns around your car", [this] { if (!turning) turntable(true); info(); });
-	at(6.f, "2. A test picture on your car", [this] { skinOnly.clear(); refusedBy = 0; if (!skin) skin = loadPicture(folder / "test.png"); });
-	// a body you are not driving already, and at the end your own car again
-	for (int team = 0; team < 2; team++) for (int slot : { SLOT_BODY, SLOT_DECAL }) own[team][slot] = productAt(team, slot);
-	const bool fennec = own[0][SLOT_BODY] == BODY_FENNEC || own[1][SLOT_BODY] == BODY_FENNEC;
-	at(13.f, fennec ? "3. Another body: an Octane" : "3. Another body: a Fennec", [this, fennec] { if (setProduct(SLOT_BODY, fennec ? BODY_OCTANE : BODY_FENNEC)) rebuildCar(); });
-	at(20.f, "4. No decal: your paint colour shows", [this] { info(); if (setProduct(SLOT_DECAL, 0)) rebuildCar(); });
-	at(27.f, "5. Your own car again. garage_turn gives your camera back", [this] {
-		info();
-		if (skin) keep(skin, false);
-		skin = refusedBy = 0;
-		bool back = false;
-		for (int team = 0; team < 2; team++) for (int slot : { SLOT_BODY, SLOT_DECAL }) if (own[team][slot] >= 0) back = setProduct(slot, own[team][slot], team) || back;
-		if (back) rebuildCar();
-	});
-}
-
-void CareerGarage::eachSlot() {
-	const uintptr_t material = skinMaterial(carMesh());
-	const uintptr_t picture = skin ? skin : (skin = loadPicture(folder / "test.png"));
-	if (!material || !picture) return;
-	manual = true;
-	const auto places = texturesOf(material);
-	float when = 0.1f;
-	for (const auto& t : places) {
-		gameWrapper->SetTimeout([this, t, picture](GameWrapper*) {
-			const uintptr_t now = allowed() ? skinMaterial(carMesh()) : 0;
-			if (!now || skin != picture) return;
-			gameWrapper->Toast("Career Garage", t.text, "default", 2.5f);
-			if (wearSkin(now, picture, t.text) <= 0) return;
-			gameWrapper->SetTimeout([this, t, now](GameWrapper*) {
-				if (!allowed() || skinMaterial(carMesh()) != now || !t.texture) return;
-				struct { ue::FName name; uintptr_t value; } back{ t.name, t.texture };
-				ue::processEvent(reinterpret_cast<void*>(now), fnSetTexture, &back);
-			}, 2.5f);
-		}, when);
-		when += 3.f;
-	}
-	gameWrapper->SetTimeout([this](GameWrapper*) { manual = false; }, when);
-}
