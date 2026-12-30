@@ -115,6 +115,31 @@ void* findClass(const wchar_t* name) {
 	}
 	return nullptr;
 }
+void* outerOf(void* object) { uintptr_t out = 0; return object && read(reinterpret_cast<uintptr_t>(object) + OUTER, out) ? reinterpret_cast<void*>(out) : nullptr; }
+template <typename F> static void eachObject(F f) { // f answers true to stop
+	TArray<uintptr_t> objects{};
+	if (!read(gObjects, objects)) return;
+	for (int32_t i = 0; i < objects.count; i++) {
+		uintptr_t obj = 0;
+		if (read(reinterpret_cast<uintptr_t>(objects.data) + sizeof(uintptr_t) * i, obj) && obj && f(obj)) return;
+	}
+}
+void* findObject(const wchar_t* name) {
+	const FName want = findName(name);
+	void* found = nullptr;
+	if (want.valid()) eachObject([&](uintptr_t obj) { FName n{}; if (!read(obj + NAME, n) || n.index != want.index || n.number != 0) return false; found = reinterpret_cast<void*>(obj); return true; });
+	return found;
+}
+std::vector<void*> inside(void* outer) {
+	std::vector<void*> out;
+	if (outer) eachObject([&](uintptr_t obj) { if (outerOf(reinterpret_cast<void*>(obj)) == outer) out.push_back(reinterpret_cast<void*>(obj)); return out.size() >= 128; });
+	return out;
+}
+std::vector<void*> functionsWith(const wchar_t* part) {
+	std::vector<void*> out;
+	eachObject([&](uintptr_t obj) { if (objectName(obj).find(part) != std::wstring::npos && className(reinterpret_cast<void*>(obj)) == L"Function") out.push_back(reinterpret_cast<void*>(obj)); return out.size() >= 64; });
+	return out;
+}
 std::wstring objectName(void* object) { return object ? objectName(reinterpret_cast<uintptr_t>(object)) : L""; }
 
 using ProcessEventFn = void (*)(void*, void*, void*);

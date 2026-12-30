@@ -12,7 +12,7 @@ template <class T> T get(uintptr_t o, size_t at) { T v; memcpy(&v, (void*)(o + a
 uintptr_t make(std::wstring cls, std::wstring name) { auto o = new Obj; o->cls = cls; o->name = name; all[(uintptr_t)o->b] = o; return (uintptr_t)o->b; }
 int nameId(const std::wstring& t) { for (size_t i = 0; i < names.size(); i++) if (names[i] == t) return (int)i; names.push_back(t); return (int)names.size() - 1; }
 struct Entry { ue::FName name; uintptr_t texture; uint8_t guid[16]; };
-int pngSize = 0, respawns = 0; std::map<std::wstring, void*> fns;
+bool NOTEXTURE = false; int pngSize = 0, respawns = 0; std::map<std::wstring, void*> fns;
 int32_t orange[22], blue[22];
 uintptr_t texture(std::wstring n) { auto t = make(L"Texture2D", n); put<int32_t>(t, 0x1F0, 2048); put<int32_t>(t, 0x1F4, 1024); return t; }
 uintptr_t material(std::wstring n, std::vector<std::pair<std::wstring, uintptr_t>> tx, uintptr_t parent) {
@@ -30,11 +30,14 @@ std::wstring nameOf(int32_t i) { return i >= 0 && i < (int)names.size() ? names[
 FName findName(const wchar_t* t) { return { nameId(t), 0 }; }
 void* findFunction(const wchar_t*, const wchar_t* n) { return fns[n] = (void*)(fns.size() + 1); }
 void* findClass(const wchar_t* n) { return (void*)make(L"Class", n); }
+void* findObject(const wchar_t* n) { static void* d = (void*)make(L"Texture2DDynamic", n); return d; }
+void* outerOf(void*) { return nullptr; } std::vector<void*> inside(void*) { return {}; } std::vector<void*> functionsWith(const wchar_t*) { return {}; }
 std::wstring className(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->cls; }
 std::wstring objectName(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->name; }
-bool read(const void* a, void* o, size_t n) { if (!a) return false; memcpy(o, a, n); return true; }
+bool read(const void* a, void* o, size_t n) { if ((uintptr_t)a < 4096) return false; /* guarded in the game */ memcpy(o, a, n); return true; }
 bool write(void* a, const void* v, size_t n) { memcpy(a, v, n); return true; }
 bool processEvent(void* o, void* f, void* p) { uintptr_t at = (uintptr_t)p, ob = (uintptr_t)o;
+  if (f == fns[L"Create"] && (NOTEXTURE || objectName(o) == L"Default__Texture2DDynamic")) return true; // ignored
   if (f == fns[L"Create"]) { assert(get<uint8_t>(at, 8) == 2); auto t = make(L"Texture2DDynamic", L"dyn"); put(t, 0x150, get<int32_t>(at, 0)); put(t, 0x154, get<int32_t>(at, 4)); put(at, 16, t); }
   else if (f == fns[L"UpdateMipFromPNG"]) { auto d = get<TArray<uint8_t>>(at, 8); assert(d.data[1] == 'P'); pngSize = d.count; }
   else if (f == fns[L"GetMaterial"]) { auto m = get<TArray<uintptr_t>>(ob, 0x260); int i = get<int32_t>(at, 0); put(at, 8, i < m.count ? m.data[i] : (uintptr_t)0); }
@@ -52,9 +55,12 @@ int main(int, char** v) {
   p.cvarManager->cmd["garage_test"]({ "garage_test" }); run(3); assert(FROZEN == 1);
   Vector a = get<POV>(cam, 0x43C).location; run(1); Vector b = get<POV>(cam, 0x43C).location; assert(a.X != b.X); assert(std::abs(std::hypot(b.X - 100, b.Y - 200) - 330) < 1);
   run(4); assert(pngSize > 1000 && worn() == 2); run(6); assert(blue[0] == 4284 && orange[0] == 4284 && blue[1] == 101 && respawns == 1 && worn() == 2);
-  run(9); assert(blue[1] == 0 && respawns == 2 && worn() == 2); run(8);
+  assert(p.cvarManager->all.find("through the default object: nothing") != std::string::npos && p.cvarManager->all.find("through the class: Texture2DDynamic") != std::string::npos);
+  run(8); assert(blue[1] == 0 && respawns == 2 && worn() == 2); run(8); assert(blue[0] == 100 && blue[1] == 101 && orange[0] == 100 && orange[1] == 101 && respawns == 3 && worn() == 0); // his own car again
+  NOTEXTURE = true; p.cvarManager->cmd["garage_skin"]({ "garage_skin", "test.png" }); run(1); assert(p.cvarManager->all.find("textures.txt written") != std::string::npos); NOTEXTURE = false;
+  orange[0] = 4284; p.cvarManager->cmd["garage_turn"]({}); p.cvarManager->cmd["garage_test"]({}); run(14.5); assert(blue[0] == 23 && orange[0] == 23); run(20); assert(blue[0] == 100 && orange[0] == 4284 && blue[1] == 101); // a Fennec gets an Octane
   p.cvarManager->cmd["garage_slots"]({}); run(14); assert(worn() >= 1);
   p.cvarManager->cmd["garage_skin"]({ "garage_skin", "..\\..\\secret.png" }); p.cvarManager->cmd["garage_skin"]({ "garage_skin", "../nope.png" }); run(1);
   p.cvarManager->cmd["garage_skin"]({ "garage_skin", "off" }); run(2); assert(worn() == 0);
-  p.cvarManager->cmd["garage_turn"]({}); assert(FROZEN == 0); FREEPLAY = false; p.cvarManager->cmd["garage_item"]({ "garage_item", "0", "23" }); run(1); assert(blue[0] == 4284);
+  p.cvarManager->cmd["garage_turn"]({}); assert(FROZEN == 0); FREEPLAY = false; p.cvarManager->cmd["garage_item"]({ "garage_item", "0", "23" }); run(1); assert(blue[0] == 100);
   p.onUnload(); std::cout << "OK\n"; }

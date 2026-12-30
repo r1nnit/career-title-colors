@@ -23,7 +23,8 @@ private:
 	void turntable(bool on);
 	void placeCamera(CameraWrapper camera);
 
-	bool setProduct(int slot, int id);
+	int productAt(int team, int slot);
+	bool setProduct(int slot, int id, int only = -1);
 	void rebuildCar();
 
 	uintptr_t carMesh();
@@ -34,6 +35,7 @@ private:
 	bool wears(uintptr_t material, uintptr_t texture);
 	int wearSkin(uintptr_t material, uintptr_t texture, const std::string& only);
 	void info();
+	void tellAbout();
 	void test();
 	void eachSlot();
 
@@ -41,6 +43,7 @@ private:
 	float angle = 210.f;
 	unsigned long long lastTick = 0, lastSkin = 0;
 	uintptr_t skin = 0, refusedBy = 0;      // the picture on the car; a material that has no place for it
+	int own[2][2] = { { -1, -1 }, { -1, -1 } }; // body and decal before the test, for each side
 	std::string skinOnly;
 	std::filesystem::path folder, logFile;
 

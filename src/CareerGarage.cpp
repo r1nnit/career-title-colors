@@ -14,7 +14,7 @@
 #include <fstream>
 #include <windows.h>
 
-BAKKESMOD_PLUGIN(CareerGarage, "Career Garage (test)", "0.1.0", PLUGINTYPE_FREEPLAY)
+BAKKESMOD_PLUGIN(CareerGarage, "Career Garage (test)", "0.1.1", PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
 constexpr uintptr_t OBJECT_FLAGS = 0x10;            // UObject, uint64
@@ -30,6 +30,7 @@ constexpr uintptr_t PRI_LOADOUTS = 0x5C8;           // APRI_TA::ClientLoadouts, 
 constexpr uintptr_t CAMERA_VIEW = 0x43C;            // ACamera::CameraCache.POV: place, direction, field of view
 static_assert(sizeof(POV) == 28, "the game's TPOV is 28 bytes");
 constexpr uintptr_t DYNAMIC_SIZE = 0x150, TEXTURE_SIZE = 0x1F0; // width and height of a Texture2DDynamic / Texture2D
+constexpr int BODY_OCTANE = 23, BODY_FENNEC = 4284;
 constexpr int SLOT_BODY = 0, SLOT_DECAL = 1, SLOTS_MAX = 32;
 constexpr size_t PICTURE_MAX = 32 * 1024 * 1024;
 constexpr uint8_t PIXELS_ARGB = 2;                  // PF_A8R8G8B8
@@ -62,7 +63,7 @@ void CareerGarage::onLoad() {
 	logFile = folder / "log.txt";
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
-	std::ofstream(logFile, std::ios::trunc) << "Career Garage 0.1.0\n";
+	std::ofstream(logFile, std::ios::trunc) << "Career Garage 0.1.1\n";
 	if (!std::filesystem::exists(folder / "test.png", ec))
 		std::ofstream(folder / "test.png", std::ios::binary).write(reinterpret_cast<const char*>(TEST_PICTURE), sizeof(TEST_PICTURE));
 
@@ -173,12 +174,24 @@ void CareerGarage::placeCamera(CameraWrapper camera) {
 // ---- items ------------------------------------------------------------------------------------------------------
 
 // The player's own list of product ids, one a team. The next car that is built reads it.
-bool CareerGarage::setProduct(int slot, int id) {
+// both sides have a loadout of their own: 0 blue, 1 orange
+int CareerGarage::productAt(int team, int slot) {
+	CarWrapper car = gameWrapper->GetLocalCar();
+	if (car.IsNull()) return -1;
+	PriWrapper pri = car.GetPRI();
+	ue::TArray<int32_t> list{};
+	int32_t id = -1;
+	if (pri.IsNull() || !ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= slot || list.count > SLOTS_MAX * 2) return -1;
+	return ue::read(reinterpret_cast<uintptr_t>(list.data + slot), id) ? id : -1;
+}
+
+bool CareerGarage::setProduct(int slot, int id, int only) {
 	CarWrapper car = gameWrapper->GetLocalCar();
 	PriWrapper pri = car.GetPRI();
 	if (pri.IsNull() || slot < 0 || slot >= SLOTS_MAX) return false;
 	int written = 0;
 	for (int team = 0; team < 2; team++) {
+		if (only >= 0 && team != only) continue;
 		ue::TArray<int32_t> list{};
 		if (!ue::read(pri.memory_address + PRI_LOADOUTS + team * sizeof(list), list) || !list.data || list.count <= slot || list.count > SLOTS_MAX * 2) continue;
 		int32_t before = 0;
@@ -274,8 +287,21 @@ uintptr_t CareerGarage::loadPicture(const std::filesystem::path& file) {
 	const int width = be(16), height = be(20);
 	if (width < 4 || height < 4 || width > 4096 || height > 4096) { log(name + ": " + std::to_string(width) + "x" + std::to_string(height) + " is outside 4 to 4096"); return 0; }
 
-	struct { int32_t x, y; uint8_t format; uint8_t pad[3]; uint32_t resolve; uintptr_t result; } make{ width, height, PIXELS_ARGB, {}, 0, 0 };
-	if (!ue::processEvent(clsDynamic, fnCreate, &make) || !make.result) { log("the game did not make a texture"); return 0; }
+	struct Make { int32_t x, y; uint8_t format; uint8_t pad[3]; uint32_t resolve; uintptr_t result; };
+	Make make{};
+	// a static function: which object it is asked through should not matter, but the game ignored it on the class (0.1.0, 2026-12-29)
+	const std::pair<const char*, void*> through[] = { { "default object", ue::findObject(L"Default__Texture2DDynamic") }, { "class", clsDynamic },
+		{ "car mesh", reinterpret_cast<void*>(carMesh()) }, { "material", reinterpret_cast<void*>(skinMaterial(carMesh())) } };
+	for (auto& t : through) {
+		if (make.result) break;
+		if (!t.second) { log(std::string("texture through the ") + t.first + ": there is none"); continue; }
+		make = Make{ width, height, PIXELS_ARGB, {}, 0, 0 };
+		const bool ran = ue::processEvent(t.second, fnCreate, &make);
+		const std::string cls = make.result ? narrow(ue::className(reinterpret_cast<void*>(make.result))) : "";
+		log(std::string("texture through the ") + t.first + ": " + (!ran ? "failed" : make.result ? cls : "nothing"));
+		if (cls != "Texture2DDynamic") make.result = 0;
+	}
+	if (!make.result) { log("the game did not make a texture"); tellAbout(); return 0; }
 	keep(make.result, true);
 	struct { int32_t mip; int32_t pad; ue::TArray<uint8_t> data; } fill{ 0, 0, { bytes.data(), (int32_t)bytes.size(), (int32_t)bytes.size() } };
 	if (!ue::processEvent(reinterpret_cast<void*>(make.result), fnPng, &fill)) { log("the game did not read the picture"); keep(make.result, false); return 0; }
@@ -283,6 +309,22 @@ uintptr_t CareerGarage::loadPicture(const std::filesystem::path& file) {
 	ue::read(reinterpret_cast<const void*>(make.result + DYNAMIC_SIZE), got, sizeof(got));
 	log(name + ": texture ready, " + std::to_string(got[0]) + "x" + std::to_string(got[1]));
 	return make.result;
+}
+
+// what the game has for making textures: only written when it did not work
+void CareerGarage::tellAbout() {
+	std::ofstream out(folder / "textures.txt", std::ios::trunc);
+	auto raw = [&](void* object, int from, int to) { for (int at = from; at < to; at += 4) { uint32_t v = 0; if (!ue::read(reinterpret_cast<uintptr_t>(object) + at, v)) break; char b[24]; snprintf(b, sizeof(b), " %02X:%X", at, v); out << b; } out << "\n"; };
+	for (void* f : { fnCreate, fnPng, fnSetTexture, fnGetMaterial }) {
+		out << "function " << narrow(ue::objectName(f)) << " in " << narrow(ue::objectName(ue::outerOf(f))) << "\n ";
+		raw(f, 0x58, 0x160);
+		for (void* p : ue::inside(f)) { out << "  " << narrow(ue::className(p)) << " " << narrow(ue::objectName(p)) << "\n   "; raw(p, 0x58, 0xC0); }
+	}
+	out << "\ninside Texture2DDynamic\n";
+	for (void* o : ue::inside(clsDynamic)) out << "  " << narrow(ue::className(o)) << " " << narrow(ue::objectName(o)) << "\n";
+	for (const wchar_t* part : { L"PNG", L"JPEG", L"CreateTexture", L"LoadTexture", L"Texture2DDynamic", L"DynamicTexture" })
+		for (void* f : ue::functionsWith(part)) { out << narrow(ue::objectName(ue::outerOf(f))) << "." << narrow(ue::objectName(f)) << " ("; for (void* p : ue::inside(f)) out << " " << narrow(ue::className(p)) << " " << narrow(ue::objectName(p)) << ";"; out << " )\n"; }
+	log("textures.txt written");
 }
 
 bool CareerGarage::wears(uintptr_t material, uintptr_t texture) {
@@ -359,9 +401,19 @@ void CareerGarage::test() {
 	};
 	at(0.1f, "1. The camera turns around your car", [this] { if (!turning) turntable(true); info(); });
 	at(6.f, "2. A test picture on your car", [this] { skinOnly.clear(); refusedBy = 0; if (!skin) skin = loadPicture(folder / "test.png"); });
-	at(13.f, "3. Another body: a Fennec", [this] { if (setProduct(SLOT_BODY, 4284)) rebuildCar(); });
-	at(20.f, "4. The Fennec without a decal", [this] { info(); if (setProduct(SLOT_DECAL, 0)) rebuildCar(); });
-	at(27.f, "5. Done. garage_turn gives your camera back", [this] { info(); });
+	// a body you are not driving already, and at the end your own car again
+	for (int team = 0; team < 2; team++) for (int slot : { SLOT_BODY, SLOT_DECAL }) own[team][slot] = productAt(team, slot);
+	const bool fennec = own[0][SLOT_BODY] == BODY_FENNEC || own[1][SLOT_BODY] == BODY_FENNEC;
+	at(13.f, fennec ? "3. Another body: an Octane" : "3. Another body: a Fennec", [this, fennec] { if (setProduct(SLOT_BODY, fennec ? BODY_OCTANE : BODY_FENNEC)) rebuildCar(); });
+	at(20.f, "4. No decal: your paint colour shows", [this] { info(); if (setProduct(SLOT_DECAL, 0)) rebuildCar(); });
+	at(27.f, "5. Your own car again. garage_turn gives your camera back", [this] {
+		info();
+		if (skin) keep(skin, false);
+		skin = refusedBy = 0;
+		bool back = false;
+		for (int team = 0; team < 2; team++) for (int slot : { SLOT_BODY, SLOT_DECAL }) if (own[team][slot] >= 0) back = setProduct(slot, own[team][slot], team) || back;
+		if (back) rebuildCar();
+	});
 }
 
 void CareerGarage::eachSlot() {
