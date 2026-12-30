@@ -66,9 +66,14 @@ private:
 	bool keep(uintptr_t object, bool on);
 	void skinOff();
 	void skinOn();
-	bool stillOn();
-	void forgetChanged();
-	void put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&));
+	struct Changed { uintptr_t material; ue::FName name; uintptr_t before, ours; bool kept; };
+	bool stillOn(const std::vector<Changed>& on);
+	bool wearSkin(uintptr_t mesh, std::vector<Changed>& to);
+	void copies();
+	void noCopies();
+	std::string whoIs(uintptr_t pri);
+	void forget(std::vector<Changed>& on);
+	void put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&), std::vector<Changed>& to);
 	void info();
 
 	Mode mode = Mode::Off;
@@ -87,11 +92,20 @@ private:
 	bool moved = false;
 	float turn = 210.f, up = 14.f, away = 330.f, turnNow = 210.f, upNow = 14.f, awayNow = 330.f, viewTurn = 0.f;
 
-	struct Changed { uintptr_t material; ue::FName name; uintptr_t before, ours; bool kept; };
 	std::vector<Changed> changed;            // what the skin replaced on the car that is there now
 	uintptr_t skinnedMesh = 0;
 	unsigned long long lastCheck = 0;
 	std::string skinWorn, skinLogged;
+	// a goal's replay, and the winners afterwards, are played by copies of the cars: yours is looked for, a part of the game's objects each frame
+	struct Copy { uintptr_t mesh; std::vector<Changed> changed; };
+	std::vector<Copy> mine;
+	bool replaying = false, over = false;
+	int32_t seekAt = 0;
+	unsigned long long carGone = 0;
+	int copiesSeen = 0;
+	std::string copiesTold;
+	std::map<uintptr_t, bool> carClass;
+
 	struct Loaded { std::string file; long long stamp; uintptr_t texture; };
 	std::vector<Loaded> loaded;              // pictures made into textures, the last used at the end
 

@@ -129,6 +129,13 @@ void* findObject(const wchar_t* name) {
 	if (want.valid()) eachObject([&](uintptr_t obj) { FName n{}; if (!read(obj + NAME, n) || n.index != want.index || n.number != 0) return false; found = reinterpret_cast<void*>(obj); return true; });
 	return found;
 }
+int32_t objectCount() { TArray<uintptr_t> objects{}; return read(gObjects, objects) ? objects.count : 0; }
+uintptr_t objectAt(int32_t index) {
+	TArray<uintptr_t> objects{};
+	uintptr_t obj = 0;
+	return read(gObjects, objects) && index >= 0 && index < objects.count && read(reinterpret_cast<uintptr_t>(objects.data) + sizeof(uintptr_t) * index, obj) ? obj : 0;
+}
+uintptr_t classOf(uintptr_t object) { uintptr_t cls = 0; return object && read(object + CLASS, cls) ? cls : 0; }
 std::wstring objectName(void* object) { return object ? objectName(reinterpret_cast<uintptr_t>(object)) : L""; }
 
 using ProcessEventFn = void (*)(void*, void*, void*);

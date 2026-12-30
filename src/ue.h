@@ -20,6 +20,9 @@ FName findName(const wchar_t* text);              // a name's index, by its text
 void* findFunction(const wchar_t* outer, const wchar_t* name); // "Function <...>.<outer>.<name>"
 void* findClass(const wchar_t* name);              // "Class <...>.<name>"
 void* findObject(const wchar_t* name);             // the first object of that name
+int32_t objectCount();                            // the game's object table, for a search spread over many frames
+uintptr_t objectAt(int32_t index);                 // 0: an empty place
+uintptr_t classOf(uintptr_t object);
 std::wstring objectName(void* object);            // the object's own name ("" if unreadable)
 bool processEvent(void* object, void* function, void* params); // false if it faulted
 std::wstring className(void* object);             // the object's class name ("" if unreadable)

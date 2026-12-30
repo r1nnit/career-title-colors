@@ -15,7 +15,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.3.0"
+#define VERSION "0.3.1"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -39,6 +39,8 @@ constexpr uint8_t PIXELS_ARGB = 2;                  // PF_A8R8G8B8
 constexpr long long HUB_GONE_S = 20;                // the hub writes every few seconds; after this it was closed or crashed
 constexpr int BUILD_WAIT_MS = 500;                  // the game loads a new item in this time, then the car is built with it
 const char *CAMERA = "Function TAGame.Camera_TA.UpdateCamera", *FRAME = "Function Engine.GameViewportClient.Tick";
+const char *REPLAY_ON = "Function ReplayDirector_TA.Playing.BeginState", *REPLAY_OFF = "Function ReplayDirector_TA.Playing.EndState", *MATCH_END = "Function TAGame.GameEvent_Soccar_TA.EventMatchEnded";
+constexpr int32_t SEEK_FAST = 24000, SEEK_SLOW = 6000; // objects looked at in a frame: until your copy is found, and after
 
 // 4 x 4, black: a paint mask with no paint, for a skin that is one picture
 static const uint8_t NO_PAINT[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x06, 0x00, 0x00, 0x00, 0xA9, 0xF1, 0x9E, 0x7E, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x60, 0x60, 0xF8, 0x8F, 0x86, 0x49, 0x15, 0x00, 0x00, 0x06, 0x5A, 0x0F, 0xF1, 0x51, 0x2F, 0x3B, 0x57, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
@@ -96,10 +98,14 @@ void CareerGarage::onLoad() {
 
 	gameWrapper->HookEventWithCallerPost<ActorWrapper>(CAMERA, [this](ActorWrapper caller, void*, std::string) {
 		look();
+		copies();
 		if (mode == Mode::Edit && !caller.IsNull()) placeCamera(CameraWrapper(caller.memory_address));
 	});
 	// also where no camera is drawn (the menu): that is where the editor ends when you leave free play
 	gameWrapper->HookEventPost(FRAME, [this](std::string) { idle(); });
+	gameWrapper->HookEventPost(REPLAY_ON, [this](std::string) { noCopies(); replaying = true; });
+	gameWrapper->HookEventPost(REPLAY_OFF, [this](std::string) { noCopies(); });
+	gameWrapper->HookEventPost(MATCH_END, [this](std::string) { noCopies(); over = true; });
 	cvarManager->registerNotifier("garage_info", [this](std::vector<std::string>) {
 		gameWrapper->Execute([this](GameWrapper*) { if (inFreeplay() && hasCar()) info(); else log("only in free play"); });
 	}, "Career Garage: write down the car's materials", PERMISSION_ALL);
@@ -109,7 +115,7 @@ void CareerGarage::onLoad() {
 void CareerGarage::onUnload() {
 	if (!ready) return;
 	gameWrapper->UnhookEventPost(CAMERA);
-	gameWrapper->UnhookEventPost(FRAME);
+	for (const char* f : { FRAME, REPLAY_ON, REPLAY_OFF, MATCH_END }) gameWrapper->UnhookEventPost(f);
 	if (mode != Mode::Off) close();
 	for (auto& l : loaded) keep(l.texture, false);
 	std::error_code ec;
@@ -152,6 +158,7 @@ void CareerGarage::look() {
 	if ((read && w.n != now.n) || myPri() != ownPri) {
 		if (read) now = w;
 		pending = true;
+		over = false;
 		carSeen = 0;
 		if (dress(now)) { tellGame(); if (car) rebuildAt = t + BUILD_WAIT_MS; }
 	}
@@ -166,7 +173,7 @@ void CareerGarage::look() {
 	if (!rebuildAt) {
 		const bool check = t - lastCheck > 300;
 		if (check) lastCheck = t;
-		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn())) skinOn();
+		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn(changed))) skinOn();
 		if (pending) { pending = false; doneN = now.n; lastTell = 0; }
 	}
 	if (t - lastTell > 1000) { lastTell = t; tell("ready"); }
@@ -237,7 +244,8 @@ void CareerGarage::close() {
 			gameWrapper->GetLocalCar().SetFrozen(0);
 		}
 	}
-	forgetChanged();
+	noCopies();
+	forget(changed);
 	skinWorn.clear();
 	skinLogged.clear();
 	skinnedMesh = 0;
@@ -400,7 +408,7 @@ void CareerGarage::tellGame() {
 
 void CareerGarage::rebuildCar() {
 	if (!hasCar()) return;
-	forgetChanged();                 // the old car's materials go with it
+	forget(changed);                 // the old car's materials go with it
 	skinnedMesh = 0;
 	uint8_t params[64] = {};
 	if (!ue::processEvent(reinterpret_cast<void*>(gameWrapper->GetLocalCar().memory_address), fnRespawn, params)) log("the car could not be built again");
@@ -498,12 +506,12 @@ uintptr_t CareerGarage::picture(const std::filesystem::path& file) {
 	return texture;
 }
 
-void CareerGarage::put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&)) {
+void CareerGarage::put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&), std::vector<Changed>& to) {
 	if (!material || !texture) return;
 	for (auto& t : texturesOf(material)) {
 		if (!fits(t.text) || t.texture == texture) continue;
 		struct { ue::FName name; uintptr_t value; } params{ t.name, texture };
-		if (ue::processEvent(reinterpret_cast<void*>(material), fnSetTexture, &params)) changed.push_back({ material, t.name, t.texture, texture, keep(t.texture, true) }); // kept, or the game could clean it up meanwhile
+		if (ue::processEvent(reinterpret_cast<void*>(material), fnSetTexture, &params)) to.push_back({ material, t.name, t.texture, texture, keep(t.texture, true) }); // kept, or the game could clean it up meanwhile
 	}
 }
 
@@ -514,15 +522,32 @@ void CareerGarage::skinOff() {
 			ue::processEvent(reinterpret_cast<void*>(c.material), fnSetTexture, &params);
 		}
 	}
-	forgetChanged();
+	forget(changed);
 }
-void CareerGarage::forgetChanged() {
-	for (auto& c : changed) if (c.kept) keep(c.before, false);
-	changed.clear();
+void CareerGarage::forget(std::vector<Changed>& on) {
+	for (auto& c : on) if (c.kept) keep(c.before, false);
+	on.clear();
 }
 // the game can put a car's own look back on the same car, when an item finished loading late
-bool CareerGarage::stillOn() {
-	return std::all_of(changed.begin(), changed.end(), [this](const Changed& c) { for (auto& t : texturesOf(c.material)) if (t.name.index == c.name.index && t.texture == c.ours) return true; return false; });
+bool CareerGarage::stillOn(const std::vector<Changed>& on) {
+	return std::all_of(on.begin(), on.end(), [this](const Changed& c) { for (auto& t : texturesOf(c.material)) if (t.name.index == c.name.index && t.texture == c.ours) return true; return false; });
+}
+
+// false: the body is still loading, or this is no car with a paint
+bool CareerGarage::wearSkin(uintptr_t mesh, std::vector<Changed>& to) {
+	const auto dir = folder / "skins" / now.skin;
+	std::error_code ec;
+	const bool hasMask = std::filesystem::exists(dir / "mask.png", ec), hasChassis = std::filesystem::exists(dir / "chassis.png", ec), hasBody = std::filesystem::exists(dir / "body.png", ec);
+	const uintptr_t paint = materialOf(mesh, BODY_SKIN_INDEX);
+	if (!paint) return false;
+	// the names Rocket League uses: "Diffuse" and "1_Diffuse_Skin" are the look, "Skin" and "2_Diffuse_Skin_Mask" say where paint goes
+	const auto look = [](const std::string& n) { return has(n, "diffuse") && !has(n, "mask"); };
+	const auto where = [](const std::string& n) { return n == "Skin" || has(n, "skin_mask"); };
+	if (hasBody) put(paint, picture(dir / "body.png"), look, to);
+	if (hasMask) put(paint, picture(dir / "mask.png"), where, to);
+	else if (hasBody && !hasChassis) put(paint, picture({}), where, to);   // one picture: it is the whole look
+	if (hasChassis) put(materialOf(mesh, BODY_SKIN_INDEX + 8), picture(dir / "chassis.png"), [](const std::string& n) { return n == "Diffuse"; }, to);
+	return true;
 }
 
 // A new car (a respawn, another body) comes with fresh materials, so this runs again for each one.
@@ -532,19 +557,65 @@ void CareerGarage::skinOn() {
 	skinnedMesh = mesh;
 	skinWorn = now.skin;
 	if (!mesh || now.skin.empty()) return;
-	const auto dir = folder / "skins" / now.skin;
-	std::error_code ec;
-	const bool hasMask = std::filesystem::exists(dir / "mask.png", ec), hasChassis = std::filesystem::exists(dir / "chassis.png", ec), hasBody = std::filesystem::exists(dir / "body.png", ec);
-	const uintptr_t paint = materialOf(mesh, BODY_SKIN_INDEX);
-	if (!paint) { skinnedMesh = 0; return; }   // the body is still loading: again in a moment
-	// the names Rocket League uses: "Diffuse" and "1_Diffuse_Skin" are the look, "Skin" and "2_Diffuse_Skin_Mask" say where paint goes
-	const auto look = [](const std::string& n) { return has(n, "diffuse") && !has(n, "mask"); };
-	const auto where = [](const std::string& n) { return n == "Skin" || has(n, "skin_mask"); };
-	if (hasBody) put(paint, picture(dir / "body.png"), look);
-	if (hasMask) put(paint, picture(dir / "mask.png"), where);
-	else if (hasBody && !hasChassis) put(paint, picture({}), where);   // one picture: it is the whole look
-	if (hasChassis) put(materialOf(mesh, BODY_SKIN_INDEX + 8), picture(dir / "chassis.png"), [](const std::string& n) { return n == "Diffuse"; });
+	if (!wearSkin(mesh, changed)) { skinnedMesh = 0; return; }   // again in a moment
 	if (skinLogged != now.skin) { skinLogged = now.skin; std::string names; for (auto& c : changed) names += " " + narrow(ue::nameOf(c.name.index)); log("skin " + now.skin + ":" + (names.empty() ? " no place for it on this car" : names)); }
+}
+
+// ---- a goal's replay, and the winners after a match ---------------------------------------------------------------
+
+std::string CareerGarage::whoIs(uintptr_t at) {
+	PriWrapper pri(at);
+	if (pri.IsNull()) return "";
+	std::string id = pri.GetUniqueIdWrapper().str();
+	if (id == "0") id.clear();
+	auto name = pri.GetPlayerName();
+	return id + "|" + (name.IsNull() ? "" : name.ToString());
+}
+
+// These cars have players of their own, with your id and name on yours. A replay can bring new ones at any time, so the search goes on.
+void CareerGarage::copies() {
+	if (mode != Mode::Match || now.skin.empty()) return;
+	const unsigned long long t = GetTickCount64();
+	if (hasCar()) carGone = 0; else if (!carGone) carGone = t;
+	if (!replaying && !over && !(carGone && t - carGone > 700)) { if (!mine.empty()) noCopies(); return; }
+	const uintptr_t me = myPri();
+	const std::string own = me ? whoIs(me) : "";
+	if (own.size() < 2) return;
+	const int32_t count = ue::objectCount();
+	if (seekAt >= count) seekAt = 0;
+	for (const int32_t stop = std::min(count, seekAt + (mine.empty() ? SEEK_FAST : SEEK_SLOW)); seekAt < stop; seekAt++) {
+		const uintptr_t object = ue::objectAt(seekAt), cls = ue::classOf(object);
+		if (!cls) continue;
+		auto known = carClass.find(cls);
+		if (known == carClass.end()) {
+			const std::wstring name = ue::objectName(reinterpret_cast<void*>(cls));
+			known = carClass.emplace(cls, name.compare(0, 4, L"Car_") == 0 && name.size() >= 6 && name.compare(name.size() - 3, 3, L"_TA") == 0 && ue::className(reinterpret_cast<void*>(cls)) == L"Class").first;
+		}
+		if (!known->second || ue::objectName(reinterpret_cast<void*>(object)).compare(0, 9, L"Default__") == 0) continue;
+		CarWrapper car(object);
+		uintptr_t mesh = 0, body = 0;
+		if (!ue::read(object + VEHICLE_CARMESH, mesh) || !mesh || mesh == skinnedMesh || ue::className(reinterpret_cast<void*>(mesh)).empty() || !ue::read(mesh + CARMESH_BODY, body) || !body || car.GetbDeleteMe()) continue;
+		PriWrapper pri = car.GetPRI();
+		if (pri.IsNull()) continue;
+		const std::string who = whoIs(pri.memory_address), id = who.substr(0, who.find('|')), ownId = own.substr(0, own.find('|'));
+		copiesSeen++;
+		if (pri.memory_address != me && (id.empty() || ownId.empty() ? who.substr(who.find('|')) != own.substr(own.find('|')) : id != ownId)) { if (copiesTold.size() < 200 && copiesTold.find(who) == std::string::npos) copiesTold += " [" + who + "]"; continue; }
+		auto old = std::find_if(mine.begin(), mine.end(), [&](const Copy& c) { return c.mesh == mesh; });
+		if (old != mine.end()) { if (stillOn(old->changed)) continue; forget(old->changed); mine.erase(old); }
+		Copy copy{ mesh, {} };
+		if (!wearSkin(mesh, copy.changed)) continue;
+		if (mine.empty()) log(replaying ? "replay: your car found, the skin is on" : "after the match: your car found, the skin is on");
+		mine.push_back(std::move(copy));
+	}
+}
+void CareerGarage::noCopies() {
+	if (mode == Mode::Match && !now.skin.empty() && (replaying || over) && mine.empty()) log(std::string(replaying ? "replay" : "after the match") + ": your car was not found among " + std::to_string(copiesSeen) + ":" + copiesTold);
+	for (auto& c : mine) forget(c.changed);
+	mine.clear();
+	replaying = over = false;
+	carGone = 0;
+	seekAt = copiesSeen = 0;
+	copiesTold.clear();
 }
 
 // ---- for a report -----------------------------------------------------------------------------------------------

@@ -6,10 +6,10 @@
 #include <windows.h>
 unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true, INGAME = false, ONLINE = false; int CARBODY = 0; int FROZEN = -1;
 struct Obj { alignas(8) uint8_t b[0xA00] = {}; std::wstring cls, name; };
-std::map<uintptr_t, Obj*> all; std::vector<std::wstring> names{ L"None" };
+std::map<uintptr_t, Obj*> all; std::vector<uintptr_t> table; std::map<std::wstring, uintptr_t> classes; std::map<uintptr_t, std::pair<std::string, std::string>> PLAYERS; std::map<uintptr_t, uintptr_t> DRIVERS; std::vector<std::wstring> names{ L"None" };
 template <class T> void put(uintptr_t o, size_t at, T v) { memcpy((void*)(o + at), &v, sizeof v); }
 template <class T> T get(uintptr_t o, size_t at) { T v; memcpy(&v, (void*)(o + at), sizeof v); return v; }
-uintptr_t make(std::wstring cls, std::wstring name) { auto o = new Obj; o->cls = cls; o->name = name; all[(uintptr_t)o->b] = o; return (uintptr_t)o->b; }
+uintptr_t make(std::wstring cls, std::wstring name) { auto o = new Obj; o->cls = cls; o->name = name; all[(uintptr_t)o->b] = o; table.push_back((uintptr_t)o->b); return (uintptr_t)o->b; }
 int nameId(const std::wstring& t) { for (size_t i = 0; i < names.size(); i++) if (names[i] == t) return (int)i; names.push_back(t); return (int)names.size() - 1; }
 struct Entry { ue::FName name; uintptr_t texture; uint8_t guid[16]; };
 int pngSize = 0, respawns = 0; std::map<std::wstring, void*> fns;
@@ -31,6 +31,7 @@ FName findName(const wchar_t* t) { return { nameId(t), 0 }; }
 void* findFunction(const wchar_t*, const wchar_t* n) { return fns[n] = (void*)(fns.size() + 1); }
 void* findClass(const wchar_t* n) { return (void*)make(L"Class", n); }
 void* findObject(const wchar_t* n) { static void* d = (void*)make(L"Texture2DDynamic", n); return d; }
+int32_t objectCount() { return (int32_t)table.size(); } uintptr_t objectAt(int32_t i) { return table[i]; } uintptr_t classOf(uintptr_t o) { auto n = className((void*)o); if (n.empty() || n == L"Class") return 0; if (!classes.count(n)) classes[n] = make(L"Class", n); return classes[n]; }
 std::wstring className(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->cls; }
 std::wstring objectName(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->name; }
 bool read(const void* a, void* o, size_t n) { if ((uintptr_t)a < 4096) return false; /* guarded in the game */ memcpy(o, a, n); return true; }
@@ -45,7 +46,7 @@ bool processEvent(void* o, void* f, void* p) { uintptr_t at = (uintptr_t)p, ob =
   else if (f == fns[L"RespawnInPlace"]) { respawns++; buildCar(); }
   return true; }
 }
-std::string dressed(int mat = 1) { std::string out; auto mesh = get<uintptr_t>(CAR, 0x7F8); auto m = get<ue::TArray<uintptr_t>>(mesh, 0x260).data[mat]; auto l = get<ue::TArray<Entry>>(m, 0x340);
+std::string dressed(int mat = 1, uintptr_t car = 0) { std::string out; if (!car && !CAR) return "-"; auto mesh = get<uintptr_t>(car ? car : CAR, 0x7F8); auto m = get<ue::TArray<uintptr_t>>(mesh, 0x260).data[mat]; auto l = get<ue::TArray<Entry>>(m, 0x340);
   for (int i = 0; i < l.count; i++) if (all[l.data[i].texture]->cls == L"Texture2DDynamic") { auto n = names[l.data[i].name.index]; out += std::string(n.begin(), n.end()) + ":" + std::to_string(get<int32_t>(l.data[i].texture, 0x150)) + " "; } return out; }
 #define CHECK(x) do { if (!(x)) { std::cout << "FAILED line " << __LINE__ << ": " #x "  [" << dressed() << "| " << dressed(0) << "| blue " << blue[0] << " " << blue[1] << " respawns " << respawns << "]\n"; exit(1); } } while (0)
 int main(int, char** v) {
@@ -94,6 +95,11 @@ int main(int, char** v) {
   // a match: free play is left alone and its settings go back first; then the body before the first car, the skin on it, BakkesMod's item mod untouched
   wish("body=23\ncode=Q\n"); run(1); wishes("match", "body=23\nitems=1:0\ncode=Q\nskin=full\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "MINE" && blue[0] == 300 && !fs::exists(dir / "now.txt")); FREEPLAY = false; INGAME = true; CAR = 0; fresh(400); cv["cl_itemmod_code"].v = "HUBS"; cars = respawns; auto noCar = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.frame(""); g.hook(ActorWrapper(cam), nullptr, ""); } };
   noCar(1); CHECK(blue[0] == 23 && blue[1] == 0 && blue[2] == 402 && respawns == cars); buildCar(); run(2); CHECK(respawns == cars && dressed() == "Diffuse:1024 Skin:512 " && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); buildCar(); run(0.4); CHECK(dressed() == "Diffuse:1024 Skin:512 "); // after a goal
+  // a goal's replay: copies of the cars, with players of their own. Yours gets the skin, the bots' do not; a new one in the middle of it too
+  { auto me = std::make_pair(std::string("765"), std::string("r1nnit")), bot = std::make_pair(std::string("0"), std::string("Bot")); PLAYERS[PRI] = me; const uintptr_t real = CAR; auto copyOf = [&](std::pair<std::string, std::string> who) { buildCar(); const uintptr_t car = CAR, pri = make(L"PRI_TA", L"copy"); PLAYERS[pri] = who; DRIVERS[car] = pri; return car; };
+    const uintptr_t a1 = copyOf(bot), a2 = copyOf(me); CAR = 0; g.events["Function ReplayDirector_TA.Playing.BeginState"](""); noCar(0.5); CHECK(dressed(1, a2) == "Diffuse:1024 Skin:512 " && dressed(0, a2) == "Diffuse:256 " && dressed(1, a1) == ""); CHECK(p.cvarManager->all.find("replay: your car found") != std::string::npos);
+    const uintptr_t a3 = copyOf(me); CAR = 0; noCar(0.5); CHECK(dressed(1, a3) == "Diffuse:1024 Skin:512 "); g.events["Function ReplayDirector_TA.Playing.EndState"](""); CAR = real; const uintptr_t a4 = copyOf(me); CAR = real; run(1); CHECK(dressed(1, a4) == "" && dressed() == "Diffuse:1024 Skin:512 ");
+    g.events["Function TAGame.GameEvent_Soccar_TA.EventMatchEnded"](""); run(0.5); CHECK(dressed(1, a4) != ""); g.events["Function ReplayDirector_TA.Playing.BeginState"](""); PLAYERS[PRI] = { "999", "x" }; run(0.3); g.events["Function ReplayDirector_TA.Playing.EndState"](""); CHECK(p.cvarManager->all.find("not found among") != std::string::npos); PLAYERS[PRI] = me; }
   fresh(500); CARBODY = 0; { int b = blue[0]; buildCar(); CARBODY = b; } run(2); CHECK(blue[0] == 23 && respawns == cars + 1 && CARBODY == 23); // the next game of the series, its car there first
   ONLINE = true; fresh(600); buildCar(); run(2); CHECK(blue[0] == 600 && !fs::exists(dir / "now.txt")); ONLINE = false; INGAME = false; FREEPLAY = true; run(1); CHECK(blue[0] == 600 && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); cv["cl_itemmod_code"].v = "MINE"; fresh(200); buildCar(); wish("items=2:9\n"); run(1); CHECK(blue[2] == 9);
   p.onUnload(); CHECK(blue[2] == 202 && !g.hook && !g.frame); std::cout << "OK\n"; }
