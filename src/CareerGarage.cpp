@@ -15,7 +15,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.3.2"
+#define VERSION "0.3.3"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -29,6 +29,12 @@ constexpr uintptr_t MATERIAL_PARENT = 0x280;        // UMaterialInstance::Parent
 constexpr uintptr_t MATERIAL_TEXTURES = 0x340;      // UMaterialInstanceConstant::TextureParameterValues
 constexpr uintptr_t MATERIAL_SCALARS = 0x330, MATERIAL_VECTORS = 0x350;
 constexpr uintptr_t PRI_LOADOUTS = 0x5C8;           // APRI_TA::ClientLoadouts, one list of product ids a team
+// What an item is besides its number, its paint among it: a list for each slot, one of these a team. The first is what the game was sent, the
+// other two are what it makes of that (APRI_TA::ClientLoadoutsOnline, FullOnlineLoadout, FullLoadoutAttributes).
+constexpr uintptr_t PRI_ATTRIBUTES[] = { PRI_LOADOUTS + 0x20, PRI_LOADOUTS - 0x68, PRI_LOADOUTS - 0x88 };
+constexpr uintptr_t CARMESH_ATTRIBUTES = 0x878;     // UCarMeshComponentBase_TA::ProductAttributes, the same kind of list on the car
+constexpr uintptr_t PAINT_ID = 0x80;                // UProductAttribute_Painted_TA::PaintID
+const wchar_t* PAINTED = L"ProductAttribute_Painted_TA";
 constexpr uintptr_t CAMERA_VIEW = 0x43C;            // ACamera::CameraCache.POV: place, direction, field of view
 static_assert(sizeof(POV) == 28, "the game's TPOV is 28 bytes");
 constexpr uintptr_t DYNAMIC_SIZE = 0x150, TEXTURE_SIZE = 0x1F0; // width and height of a Texture2DDynamic / Texture2D
@@ -88,6 +94,11 @@ void CareerGarage::onLoad() {
 	fnReplicated = ue::findFunction(L"PRI_TA", L"ReplicatedEvent");
 	fnRespawn = ue::findFunction(L"Car_TA", L"RespawnInPlace");
 	nameLoadouts = ue::findName(L"ClientLoadouts");
+	defaultPainted = ue::findObject(L"Default__ProductAttribute_Painted_TA");
+	clsPainted = ue::findClass(PAINTED);
+	fnMakePaint = ue::findFunction(PAINTED, L"CreateInstance");
+	fnTakeAttribute = ue::findFunction(L"CarMeshComponentBase_TA", L"RemoveProductAttributeFromProduct");
+	fnPaintAgain = ue::findFunction(L"CarMeshComponentBase_TA", L"ApplyPaintSettings");
 	const std::pair<const char*, bool> need[] = {
 		{ "Texture2DDynamic", defaultDynamic != nullptr }, { "Create", fnCreate != nullptr }, { "UpdateMipFromPNG", fnPng != nullptr },
 		{ "GetMaterial", fnGetMaterial != nullptr }, { "SetTextureParameterValue", fnSetTexture != nullptr },
@@ -192,7 +203,8 @@ void CareerGarage::look() {
 		const bool check = t - lastCheck > 300;
 		if (check) lastCheck = t;
 		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn(changed))) { if (match || again >= TRIES || !wrongBody()) skinOn(); }   // never on another car than it is made for
-		if (pending) { pending = false; doneN = now.n; lastTell = 0; }
+		if (pending) { pending = false; doneN = now.n; lastTell = 0; paintsAt = t + 700; }
+		if (paintsAt && t >= paintsAt) { paintsAt = 0; checkPaints(); }
 	}
 	if (t - lastTell > 1000) { lastTell = t; tell("ready"); }
 }
@@ -222,14 +234,16 @@ bool CareerGarage::readWish(Wish& out) {
 		else if (key == "body") out.body = (int)whole(value);
 		else if (key == "skin") out.skin = plainName(value) ? value : "";
 		else if (key == "code") { if (value.size() < 1000 && value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-") == std::string::npos) out.code = value; }
-		else if (key == "items") {
+		else if (key == "items" || key == "paints") {
+			if (key == "paints") out.saysPaints = true;
 			std::stringstream list(value);
 			std::string one;
 			while (std::getline(list, one, ',')) {
 				const size_t c = one.find(':');
 				if (c == std::string::npos) continue;
 				const long long slot = whole(one.substr(0, c)), id = whole(one.substr(c + 1));
-				if (slot > SLOT_BODY && slot < SLOTS_MAX && id >= 0 && id < 65536) out.items[(int)slot] = (int)id;
+				if (key == "paints") { if (slot >= SLOT_BODY && slot < SLOTS_MAX && id >= 0 && id < 64) out.paints[(int)slot] = (int)id; }
+				else if (slot > SLOT_BODY && slot < SLOTS_MAX && id >= 0 && id < 65536) out.items[(int)slot] = (int)id;
 			}
 		}
 	}
@@ -257,7 +271,9 @@ void CareerGarage::close() {
 		bool any = modOurs;
 		ownItemModBack();
 		if (inFreeplay() && hasCar()) {
-			any = dress(Wish()) || any;
+			Wish mine;
+			mine.saysPaints = now.saysPaints;
+			any = dress(mine) || any;
 			if (any || rebuildAt) rebuildCar();
 			gameWrapper->GetLocalCar().SetFrozen(0);
 		}
@@ -269,8 +285,9 @@ void CareerGarage::close() {
 	skinnedMesh = 0;
 	mode = Mode::Off;
 	pending = false;
-	rebuildAt = 0;
+	rebuildAt = paintsAt = 0;
 	ownPri = 0;
+	paintsSaid = "?";
 	std::error_code ec;
 	std::filesystem::remove(folder / "now.txt", ec);
 	log(was == Mode::Match ? "the match is over" : "your own car again");
@@ -357,6 +374,7 @@ void CareerGarage::rememberOwn() {
 		for (int i = 0; i < list.count; i++) { int32_t id = 0; if (!ue::read(reinterpret_cast<uintptr_t>(list.data + i), id)) { own[team].clear(); break; } own[team].push_back(id); }
 	}
 	if (mode != Mode::Match && !own[0].empty()) knowBody(own[0][SLOT_BODY]);
+	rememberPaints();
 	if (own[0].empty() && own[1].empty()) { ownPri = 0; if (mode != Mode::Match) log("the player's item list was not where it should be"); }   // a match's list can come a moment later
 }
 
@@ -382,6 +400,7 @@ bool CareerGarage::listLost() {
 		if (there[SLOT_BODY] != wanted(now, team, SLOT_BODY)) {
 			for (int slot = 0; slot < list.count && slot < SLOTS_MAX; slot++) if (there[slot] != wanted(now, team, slot)) own[team][slot] = there[slot];
 			lost = true;
+			rememberPaints();
 			continue;
 		}
 		// your own item is back in a place of ours. Anything else there is the game's doing and stays.
@@ -430,8 +449,116 @@ bool CareerGarage::dress(const Wish& w) {
 		}
 	}
 	if (ownPri && !own[0].empty()) std::ofstream(folder / "own-body.txt", std::ios::trunc) << own[0][SLOT_BODY] << " " << (w.body > 0 && w.body != own[0][SLOT_BODY] ? w.body : 0) << "\nend\n";
+	change = paints(w) || change;            // before the item mod's code: what it paints is not touched here
 	if (mode == Mode::Match) return change;   // there the hub's own plugin has its item mod code on
 	return itemMod(w.code) || change;
+}
+
+// ---- paints -----------------------------------------------------------------------------------------------------
+// BakkesMod's item mod puts a paint on, but for an item without one it leaves the last paint where it was (seen in the game, 2026-12-30).
+// So a paint is taken off here, and your own item gets its own back.
+
+std::vector<uintptr_t> CareerGarage::paintLists(int team) {
+	const uintptr_t pri = myPri();
+	std::vector<uintptr_t> out;
+	if (pri) for (const uintptr_t at : PRI_ATTRIBUTES) out.push_back(pri + at + team * sizeof(ue::TArray<uintptr_t>));
+	return out;
+}
+
+// what a slot of such a list holds; false: this is no such list, so nothing is read from it or written to it
+bool CareerGarage::attributes(uintptr_t list, int slot, ue::TArray<uintptr_t>& out) {
+	ue::TArray<ue::TArray<uintptr_t>> slots{};
+	if (!ue::read(list, slots) || !slots.data || slots.count <= slot || slots.count > SLOTS_MAX * 2 || slots.max < slots.count || slots.max > 256) return false;
+	if (!ue::read(reinterpret_cast<uintptr_t>(slots.data + slot), out) || out.count < 0 || out.count > 16 || out.max < out.count || out.max > 64 || (out.count && !out.data)) return false;
+	for (int i = 0; i < out.count; i++) {
+		uintptr_t one = 0;
+		if (!ue::read(reinterpret_cast<uintptr_t>(out.data + i), one) || (one && ue::className(reinterpret_cast<void*>(one)).compare(0, 17, L"ProductAttribute_") != 0)) return false;
+	}
+	return true;
+}
+
+static uintptr_t attributeAt(const ue::TArray<uintptr_t>& list, int i) {
+	uintptr_t one = 0;
+	return ue::read(reinterpret_cast<uintptr_t>(list.data + i), one) && one && ue::className(reinterpret_cast<void*>(one)) == PAINTED ? one : 0;
+}
+
+// 0: none, or no such list
+int CareerGarage::paintIn(uintptr_t list, int slot) {
+	ue::TArray<uintptr_t> here{};
+	int32_t paint = 0;
+	if (attributes(list, slot, here)) for (int i = 0; i < here.count; i++) if (const uintptr_t one = attributeAt(here, i)) if (ue::read(one + PAINT_ID, paint) && paint > 0 && paint < 64) return paint;
+	return 0;
+}
+
+// true: this changed it. The list keeps its place in memory: only what is in it changes.
+bool CareerGarage::paintTo(uintptr_t list, int slot, int paint) {
+	ue::TArray<uintptr_t> here{};
+	if (!attributes(list, slot, here) || paintIn(list, slot) == paint) return false;
+	ue::TArray<ue::TArray<uintptr_t>> slots{};
+	if (!ue::read(list, slots)) return false;
+	uintptr_t make = 0;
+	if (paint) {
+		struct { int32_t id; int32_t pad; uintptr_t result; } params{ paint, 0, 0 };
+		if (!defaultPainted || !fnMakePaint || !ue::processEvent(defaultPainted, fnMakePaint, &params) || ue::className(reinterpret_cast<void*>(params.result)) != PAINTED) return false;
+		make = params.result;
+	}
+	std::vector<uintptr_t> left;
+	for (int i = 0; i < here.count; i++) if (!attributeAt(here, i)) { uintptr_t one = 0; if (!ue::read(reinterpret_cast<uintptr_t>(here.data + i), one)) return false; left.push_back(one); }
+	if (make) left.push_back(make);
+	if ((int)left.size() > here.max) return false;
+	for (size_t i = 0; i < left.size(); i++) if (!ue::write(here.data + i, &left[i], sizeof(left[i]))) return false;
+	const int32_t count = (int32_t)left.size();
+	return ue::write(&slots.data[slot].count, &count, sizeof(count));
+}
+
+// your own items' paints, read together with the items
+void CareerGarage::rememberPaints() {
+	for (int team = 0; team < 2; team++) {
+		ownPaint[team].clear();
+		for (const uintptr_t list : paintLists(team)) for (int slot = 0; slot < SLOTS_MAX; slot++) {
+			const auto ours = now.paints.find(slot);
+			if (modOurs && ours != now.paints.end() && ours->second) continue;   // the item mod was quicker: that one is not yours
+			if (const int paint = paintIn(list, slot)) ownPaint[team].emplace(slot, paint);
+		}
+	}
+}
+
+// true: the car has to be built again
+bool CareerGarage::paints(const Wish& w) {
+	if (!w.saysPaints) return false;
+	std::map<int, int> off;
+	bool change = false;
+	for (int team = 0; team < 2; team++) for (const uintptr_t list : paintLists(team)) for (int slot = 0; slot < SLOTS_MAX; slot++) {
+		const auto says = w.paints.find(slot);
+		if (says != w.paints.end() && says->second) continue;                    // the item mod's part
+		const bool yours = says == w.paints.end() && (slot == SLOT_BODY ? w.body <= 0 : !w.items.count(slot));
+		const auto mine = ownPaint[team].find(slot);
+		const int was = paintIn(list, slot);
+		if (paintTo(list, slot, yours && mine != ownPaint[team].end() ? mine->second : 0)) { change = true; if (was) off[slot] = was; }
+	}
+	if (!off.empty()) { std::string text; for (auto& o : off) text += " " + std::to_string(o.first) + ":" + std::to_string(o.second); log("paint taken off, slot:paint" + text); }
+	return change;
+}
+
+// After the car was built: what is on it, for a report, and a paint that came along anyway is taken off the car itself.
+void CareerGarage::checkPaints() {
+	const uintptr_t mesh = carMesh();
+	if (!mesh || !now.saysPaints || mode == Mode::Match) return;
+	const uintptr_t list = mesh + CARMESH_ATTRIBUTES;
+	std::string text;
+	bool stays = false;
+	for (int slot = 0; slot < SLOTS_MAX; slot++) {
+		const int paint = paintIn(list, slot);
+		if (!paint) continue;
+		text += " " + std::to_string(slot) + ":" + std::to_string(paint);
+		const auto says = now.paints.find(slot);
+		if (says == now.paints.end() || says->second || !fnTakeAttribute || !clsPainted) continue;
+		struct { uintptr_t cls; int32_t slot; int32_t pad; } params{ reinterpret_cast<uintptr_t>(clsPainted), slot, 0 };
+		stays = ue::processEvent(reinterpret_cast<void*>(mesh), fnTakeAttribute, &params) || stays;
+		text += " (should be none)";
+	}
+	if (stays && fnPaintAgain) { uint8_t params[16] = {}; ue::processEvent(reinterpret_cast<void*>(mesh), fnPaintAgain, &params); }
+	if (text != paintsSaid) { paintsSaid = text; log("paints on the car, slot:paint" + (text.empty() ? std::string(" none") : text)); }
 }
 
 // Paints and colours are not in that list: BakkesMod's own item mod puts them on. Yours is kept in a file first.

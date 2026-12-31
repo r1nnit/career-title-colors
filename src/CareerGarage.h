@@ -24,6 +24,8 @@ struct Wish {
 	long long n = 0, time = 0;               // the number of this change; when the hub last wrote, in seconds
 	int body = 0;                            // 0: your own
 	std::map<int, int> items;                // slot -> product, for the slots that are not your own
+	bool saysPaints = false;                 // the hub named the paints: slot -> paint, 0 for an item that has none
+	std::map<int, int> paints;
 	std::string code, skin;                  // BakkesMod's item mod code (paints and colours); a folder in garage\skins
 };
 
@@ -58,6 +60,13 @@ private:
 	bool wrongBody();
 	std::string bodyThere();
 	void knowBody(int32_t body);
+	std::vector<uintptr_t> paintLists(int team);
+	bool attributes(uintptr_t list, int slot, ue::TArray<uintptr_t>& out);
+	int paintIn(uintptr_t list, int slot);
+	bool paintTo(uintptr_t list, int slot, int paint);
+	void rememberPaints();
+	bool paints(const Wish& w);
+	void checkPaints();
 	bool itemMod(const std::string& code);
 	void ownItemModBack();
 	void tellGame();
@@ -83,13 +92,15 @@ private:
 
 	Mode mode = Mode::Off;
 	bool ready = false, pending = false;
-	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, lastSure = 0, wrongSince = 0, carSeen = 0, loadedAt = 0;
+	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, lastSure = 0, wrongSince = 0, paintsAt = 0, carSeen = 0, loadedAt = 0;
 	std::filesystem::path folder, logFile;
 
 	Wish now;
 	long long doneN = 0;
 	uintptr_t ownPri = 0, notedPri = 0;
 	std::vector<int32_t> own[2];             // your items as they were, for each side: 0 blue, 1 orange
+	std::map<int, int> ownPaint[2];          // and their paints, by slot
+	std::string paintsSaid = "?";            // what the log last said about the car's paints
 	std::string modCode, modNow;             // your item mod as it was ("1\tcode"), and the code of ours that is on
 	bool modOurs = false;
 	std::string ownBody;                     // your garage's body as the game names the car that is drawn, and its product
@@ -118,6 +129,7 @@ private:
 	std::vector<Loaded> loaded;              // pictures made into textures, the last used at the end
 
 	void *defaultDynamic = nullptr, *clsDynamic = nullptr;
+	void *defaultPainted = nullptr, *clsPainted = nullptr, *fnMakePaint = nullptr, *fnTakeAttribute = nullptr, *fnPaintAgain = nullptr;   // without them only a paint of your own can't come back
 	void *fnCreate = nullptr, *fnPng = nullptr, *fnGetMaterial = nullptr, *fnSetTexture = nullptr, *fnReplicated = nullptr, *fnRespawn = nullptr;
 	ue::FName nameLoadouts;
 };

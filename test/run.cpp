@@ -24,13 +24,14 @@ void buildCar() {
   auto skin = material(L"MIC_Skin", blue[1] ? std::vector<std::pair<std::wstring, uintptr_t>>{ { L"1_Diffuse_Skin", texture(L"decal") }, { L"2_Diffuse_Skin_Mask", texture(L"decal_m") } } : std::vector<std::pair<std::wstring, uintptr_t>>{}, base);
   auto mats = new uintptr_t[2]{ material(L"MIC_Chassis", { { L"Diffuse", texture(L"ch") } }, 0), skin };
   put(body, 0x250, 1); put(body, 0x258, 0); put(mesh, 0x260, ue::TArray<uintptr_t>{ mats, 2, 2 }); put(mesh, 0x7B8, body); put(car, 0x7F8, mesh); CAR = car; CARBODY = blue[0]; }
+uintptr_t painted(int id);
 namespace ue {
 bool init(std::string&) { return true; }
 std::wstring nameOf(int32_t i) { return i >= 0 && i < (int)names.size() ? names[i] : L""; }
 FName findName(const wchar_t* t) { return { nameId(t), 0 }; }
 void* findFunction(const wchar_t*, const wchar_t* n) { return fns[n] = (void*)(fns.size() + 1); }
 void* findClass(const wchar_t* n) { return (void*)make(L"Class", n); }
-void* findObject(const wchar_t* n) { static void* d = (void*)make(L"Texture2DDynamic", n); return d; }
+void* findObject(const wchar_t* n) { static std::map<std::wstring, void*> d; if (!d.count(n)) d[n] = (void*)make(std::wstring(n).find(L"Painted") != std::wstring::npos ? L"ProductAttribute_Painted_TA" : L"Texture2DDynamic", n); return d[n]; }
 int32_t objectCount() { return (int32_t)table.size(); } uintptr_t objectAt(int32_t i) { return table[i]; } uintptr_t classOf(uintptr_t o) { auto n = className((void*)o); if (n.empty() || n == L"Class") return 0; if (!classes.count(n)) classes[n] = make(L"Class", n); return classes[n]; }
 std::wstring className(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->cls; }
 std::wstring objectName(void* o) { auto i = all.find((uintptr_t)o); return i == all.end() ? L"" : i->second->name; }
@@ -43,9 +44,16 @@ bool processEvent(void* o, void* f, void* p) { uintptr_t at = (uintptr_t)p, ob =
   else if (f == fns[L"GetMaterial"]) { auto m = get<TArray<uintptr_t>>(ob, 0x260); int i = get<int32_t>(at, 0); put(at, 8, i < m.count ? m.data[i] : (uintptr_t)0); }
   else if (f == fns[L"SetTextureParameterValue"]) { auto l = get<TArray<Entry>>(ob, 0x340); FName n = get<FName>(at, 0); int i = 0; while (i < l.count && l.data[i].name.index != n.index) i++;
     if (i == l.count) { l.data[i].name = n; l.count++; put(ob, 0x340, l); } l.data[i].texture = get<uintptr_t>(at, 8); }
+  else if (f == fns[L"CreateInstance"]) { put(at, 8, ::painted(get<int32_t>(at, 0))); }
   else if (f == fns[L"RespawnInPlace"]) { respawns++; buildCar(); }
   return true; }
 }
+// a slot's attributes, as the game and BakkesMod keep them: a list of lists for each team, three of them in the player and one on the car
+struct Slots { ue::TArray<uintptr_t> s[22]; }; Slots attrs[3][2]; int noAttribute = 0;
+uintptr_t painted(int id) { auto o = make(L"ProductAttribute_Painted_TA", L"p"); put<int32_t>(o, 0x80, id); return o; }
+void paint(int slot, int id, uintptr_t beside = 0) { for (auto& a : attrs) for (auto& t : a) { auto d = new uintptr_t[4]{}; int n = 0; if (beside) d[n++] = beside; if (id) d[n++] = painted(id); t.s[slot] = { d, n, 4 }; } }
+std::string paintsOn(uintptr_t list) { std::string out; auto l = get<ue::TArray<ue::TArray<uintptr_t>>>(list, 0); for (int i = 0; i < l.count; i++) for (int k = 0; k < l.data[i].count; k++) if (all[l.data[i].data[k]]->cls == L"ProductAttribute_Painted_TA") out += std::to_string(i) + ":" + std::to_string(get<int32_t>(l.data[i].data[k], 0x80)) + " "; return out; }
+void lists(uintptr_t pri) { const int at[3] = { 0x5E8, 0x560, 0x540 }; for (int p = 0; p < 3; p++) for (int t = 0; t < 2; t++) put(pri, at[p] + t * 16, ue::TArray<ue::TArray<uintptr_t>>{ attrs[p][t].s, 22, 22 }); }
 std::string dressed(int mat = 1, uintptr_t car = 0) { std::string out; if (!car && !CAR) return "-"; auto mesh = get<uintptr_t>(car ? car : CAR, 0x7F8); auto m = get<ue::TArray<uintptr_t>>(mesh, 0x260).data[mat]; auto l = get<ue::TArray<Entry>>(m, 0x340);
   for (int i = 0; i < l.count; i++) if (all[l.data[i].texture]->cls == L"Texture2DDynamic") { auto n = names[l.data[i].name.index]; out += std::string(n.begin(), n.end()) + ":" + std::to_string(get<int32_t>(l.data[i].texture, 0x150)) + " "; } return out; }
 #define CHECK(x) do { if (!(x)) { std::cout << "FAILED line " << __LINE__ << ": " #x "  [" << dressed() << "| " << dressed(0) << "| blue " << blue[0] << " " << blue[1] << " respawns " << respawns << "]\n"; exit(1); } } while (0)
@@ -100,6 +108,13 @@ int main(int, char** v) {
     wish("", false); run(1); SLOW = 99; cars = respawns; wish("body=23\nitems=1:0\nskin=full\n"); run(12); CHECK(respawns == cars + 4); SLOW = 0; wish("", false); run(1); CHECK(blue[0] == 320); }
   // an item the game itself takes out stays out: no car after car
   { wish("body=23\nitems=2:9\n"); run(1.5); cars = respawns; blue[2] = 0; run(3); CHECK(respawns == cars && blue[2] == 0); wish("", false); run(1); CHECK(blue[2] == 322); fresh(300); buildCar(); run(0.5); }
+  // paints: BakkesMod leaves the last one on an item that has none any more, so it is taken off here; another attribute stays, your own paint comes back
+  { fresh(320); auto other = make(L"ProductAttribute_Certified_TA", L"c"); paint(0, 0); paint(2, 7, other); lists(PRI); buildCar(); run(0.5); const uintptr_t c = PRI + 0x5E8, o = PRI + 0x5F8, f = PRI + 0x540; CHECK(paintsOn(c) == "2:7 ");
+    wish("body=23\nitems=2:55\npaints=0:12,2:0\ncode=ABC\n"); run(0.2); paint(0, 12); run(1); cars = respawns; CHECK(paintsOn(c) == "0:12 " && paintsOn(o) == "0:12 " && paintsOn(f) == "0:12 " && attrs[0][0].s[2].count == 1 && attrs[0][0].s[2].data[0] == other);
+    wish("body=23\nitems=2:55\npaints=0:0,2:0\ncode=ABD\n"); run(1.5); CHECK(paintsOn(c) == "" && paintsOn(o) == "" && paintsOn(f) == "" && respawns == cars + 1); run(2); CHECK(respawns == cars + 1);
+    paint(0, 12); wish("items=2:55\npaints=2:0\n"); run(1); CHECK(paintsOn(c) == "" && blue[0] == 320); wish("", false); run(1); CHECK(paintsOn(c) == "2:7 " && paintsOn(f) == "2:7 " && attrs[0][0].s[2].data[0] == other && blue[2] == 322);
+    paint(0, 5); wish("body=23\n"); run(1); CHECK(paintsOn(c) == "0:5 2:7 "); wish("", false); run(1); CHECK(paintsOn(c) == "0:5 2:7 "); // a hub that says nothing about paints
+    put(PRI, 0x5E8, ue::TArray<ue::TArray<uintptr_t>>{ (ue::TArray<uintptr_t>*)blue, 5000, 22 }); wish("body=23\npaints=0:0\n"); run(1); CHECK(blue[0] == 23 && blue[1] == 321); wish("", false); run(1); CHECK(blue[0] == 320); fresh(300); buildCar(); run(0.5); } // something else in its place: left alone
   // a match: free play is left alone and its settings go back first; then the body before the first car, the skin on it, BakkesMod's item mod untouched
   wish("body=23\ncode=Q\n"); run(1); wishes("match", "body=23\nitems=1:0\ncode=Q\nskin=full\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "MINE" && blue[0] == 300 && !fs::exists(dir / "now.txt")); FREEPLAY = false; INGAME = true; CAR = 0; fresh(400); cv["cl_itemmod_code"].v = "HUBS"; cars = respawns; auto noCar = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.frame(""); g.hook(ActorWrapper(cam), nullptr, ""); } };
   noCar(1); CHECK(blue[0] == 23 && blue[1] == 0 && blue[2] == 402 && respawns == cars); buildCar(); run(2); CHECK(respawns == cars && dressed() == "Diffuse:1024 Skin:512 " && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); buildCar(); run(0.4); CHECK(dressed() == "Diffuse:1024 Skin:512 "); // after a goal
