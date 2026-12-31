@@ -4,7 +4,7 @@
 #include <cassert>
 #include <fstream>
 #include <windows.h>
-unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true, INGAME = false, ONLINE = false; int CARBODY = 0; int FROZEN = -1;
+unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true, INGAME = false, ONLINE = false; int CARBODY = 0; int FROZEN = -1; int SLOW = 0;
 struct Obj { alignas(8) uint8_t b[0xA00] = {}; std::wstring cls, name; };
 std::map<uintptr_t, Obj*> all; std::vector<uintptr_t> table; std::map<std::wstring, uintptr_t> classes; std::map<uintptr_t, std::pair<std::string, std::string>> PLAYERS; std::map<uintptr_t, uintptr_t> DRIVERS; std::vector<std::wstring> names{ L"None" };
 template <class T> void put(uintptr_t o, size_t at, T v) { memcpy((void*)(o + at), &v, sizeof v); }
@@ -19,7 +19,7 @@ uintptr_t material(std::wstring n, std::vector<std::pair<std::wstring, uintptr_t
   auto m = make(L"MaterialInstanceConstant", n); auto e = new Entry[8]{}; for (size_t i = 0; i < tx.size(); i++) e[i] = { { nameId(tx[i].first), 0 }, tx[i].second, {} };
   put(m, 0x340, ue::TArray<Entry>{ e, (int)tx.size(), 8 }); put(m, 0x280, parent); return m; }
 void buildCar() {
-  auto car = make(L"Car_TA", L"car"), mesh = make(L"CarMeshComponent_TA", L"mesh"), body = make(L"ProductAsset_Body_TA", L"Body_" + std::to_wstring(blue[0]));
+  auto car = make(L"Car_TA", L"car"), mesh = make(L"CarMeshComponent_TA", L"mesh"), body = make(L"ProductAsset_Body_TA", L"Body_" + std::to_wstring(blue[0] == 23 && SLOW > 0 && SLOW-- ? 320 : blue[0]));
   auto base = material(L"MIC_Base", { { L"Diffuse", texture(L"body_d") }, { L"Skin", texture(L"blank") }, { L"CurvatureMap", texture(L"curve") } }, make(L"Material", L"MAT_Body"));
   auto skin = material(L"MIC_Skin", blue[1] ? std::vector<std::pair<std::wstring, uintptr_t>>{ { L"1_Diffuse_Skin", texture(L"decal") }, { L"2_Diffuse_Skin_Mask", texture(L"decal_m") } } : std::vector<std::pair<std::wstring, uintptr_t>>{}, base);
   auto mats = new uintptr_t[2]{ material(L"MIC_Chassis", { { L"Diffuse", texture(L"ch") } }, 0), skin };
@@ -92,6 +92,14 @@ int main(int, char** v) {
   // free play started again with the editor open: dressed again
   auto fresh = [&](int from) { for (int i = 0; i < 22; i++) blue[i] = orange[i] = from + i; PRI = make(L"PRI_TA", L"p"); put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); };
   wish("body=23\n"); run(1); fresh(300); buildCar(); run(1); CHECK(blue[0] == 23 && dressed() == ""); wish("", false); run(1); CHECK(blue[0] == 300);
+  // free play that only just started puts its own list and car back a moment later: the skin never goes on that car, and the preset comes back
+  { fresh(320); buildCar(); run(0.5); wish("body=23\nitems=1:0\nskin=full\n"); run(0.7); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 320 + i; buildCar(); cars = respawns; for (int i = 0; i < 60; i++) { run(0.017); CHECK(CARBODY == 23 || dressed() == ""); }
+    CHECK(blue[0] == 23 && orange[0] == 23 && CARBODY == 23 && respawns == cars + 1 && dressed() == "Diffuse:1024 Skin:512 "); run(3); CHECK(respawns == cars + 1); wish("", false); run(1); CHECK(blue[0] == 320 && blue[1] == 321 && dressed() == ""); }
+  // the new body is slow to load: the game names it, but draws your own car. No skin on it; the car is built again, and not forever
+  { fresh(320); buildCar(); run(0.5); SLOW = 1; cars = respawns; wish("body=23\nitems=1:0\nskin=full\n"); run(1); CHECK(CARBODY == 23 && dressed() == "" && respawns == cars + 1); run(1.2); CHECK(respawns == cars + 2 && dressed() == "Diffuse:1024 Skin:512 "); run(3); CHECK(respawns == cars + 2);
+    wish("", false); run(1); SLOW = 99; cars = respawns; wish("body=23\nitems=1:0\nskin=full\n"); run(12); CHECK(respawns == cars + 4); SLOW = 0; wish("", false); run(1); CHECK(blue[0] == 320); }
+  // an item the game itself takes out stays out: no car after car
+  { wish("body=23\nitems=2:9\n"); run(1.5); cars = respawns; blue[2] = 0; run(3); CHECK(respawns == cars && blue[2] == 0); wish("", false); run(1); CHECK(blue[2] == 322); fresh(300); buildCar(); run(0.5); }
   // a match: free play is left alone and its settings go back first; then the body before the first car, the skin on it, BakkesMod's item mod untouched
   wish("body=23\ncode=Q\n"); run(1); wishes("match", "body=23\nitems=1:0\ncode=Q\nskin=full\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "MINE" && blue[0] == 300 && !fs::exists(dir / "now.txt")); FREEPLAY = false; INGAME = true; CAR = 0; fresh(400); cv["cl_itemmod_code"].v = "HUBS"; cars = respawns; auto noCar = [&](double s) { for (int i = 0; i < s * 60; i++) { TICK += 17; g.frame(""); g.hook(ActorWrapper(cam), nullptr, ""); } };
   noCar(1); CHECK(blue[0] == 23 && blue[1] == 0 && blue[2] == 402 && respawns == cars); buildCar(); run(2); CHECK(respawns == cars && dressed() == "Diffuse:1024 Skin:512 " && FROZEN == 0 && cv["cl_itemmod_code"].v == "HUBS"); buildCar(); run(0.4); CHECK(dressed() == "Diffuse:1024 Skin:512 "); // after a goal

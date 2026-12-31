@@ -52,7 +52,12 @@ private:
 	uintptr_t myPri();
 	ue::TArray<int32_t> products(int team);
 	void rememberOwn();
+	int32_t wanted(const Wish& w, int team, int slot);
 	bool dress(const Wish& w);
+	bool listLost();
+	bool wrongBody();
+	std::string bodyThere();
+	void knowBody(int32_t body);
 	bool itemMod(const std::string& code);
 	void ownItemModBack();
 	void tellGame();
@@ -78,7 +83,7 @@ private:
 
 	Mode mode = Mode::Off;
 	bool ready = false, pending = false;
-	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, carSeen = 0, loadedAt = 0;
+	unsigned long long lastLook = 0, lastTell = 0, lastFreeze = 0, lastFrame = 0, rebuildAt = 0, lastSure = 0, wrongSince = 0, carSeen = 0, loadedAt = 0;
 	std::filesystem::path folder, logFile;
 
 	Wish now;
@@ -87,6 +92,9 @@ private:
 	std::vector<int32_t> own[2];             // your items as they were, for each side: 0 blue, 1 orange
 	std::string modCode, modNow;             // your item mod as it was ("1\tcode"), and the code of ours that is on
 	bool modOurs = false;
+	std::string ownBody;                     // your garage's body as the game names the car that is drawn, and its product
+	int32_t ownBodyId = 0;
+	int again = 0;                           // how often this look had to be put on once more
 
 	// the camera: where it should be, and where it is on its way there
 	bool moved = false;

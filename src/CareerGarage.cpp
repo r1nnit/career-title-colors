@@ -15,7 +15,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.3.1"
+#define VERSION "0.3.2"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -37,6 +37,7 @@ constexpr size_t PICTURE_MAX = 32 * 1024 * 1024;
 constexpr size_t PICTURES_KEPT = 8;
 constexpr uint8_t PIXELS_ARGB = 2;                  // PF_A8R8G8B8
 constexpr long long HUB_GONE_S = 20;                // the hub writes every few seconds; after this it was closed or crashed
+constexpr int TRIES = 3;                            // how often a look is put on once more when the car did not come out right
 constexpr int BUILD_WAIT_MS = 500;                  // the game loads a new item in this time, then the car is built with it
 const char *CAMERA = "Function TAGame.Camera_TA.UpdateCamera", *FRAME = "Function Engine.GameViewportClient.Tick";
 const char *REPLAY_ON = "Function ReplayDirector_TA.Playing.BeginState", *REPLAY_OFF = "Function ReplayDirector_TA.Playing.EndState", *MATCH_END = "Function TAGame.GameEvent_Soccar_TA.EventMatchEnded";
@@ -160,6 +161,9 @@ void CareerGarage::look() {
 		pending = true;
 		over = false;
 		carSeen = 0;
+		lastSure = t;
+		wrongSince = 0;
+		again = 0;
 		if (dress(now)) { tellGame(); if (car) rebuildAt = t + BUILD_WAIT_MS; }
 	}
 	// in a match the list is changed before the car is there, so it comes out right by itself; if not, it is built once more
@@ -168,12 +172,26 @@ void CareerGarage::look() {
 		else if (t - carSeen > 400) { carSeen = 1; if (!rebuildAt && gameWrapper->GetLocalCar().GetLoadoutBody() != now.body) { log("match: the car came with another body, built again"); tellGame(); rebuildAt = t + BUILD_WAIT_MS; } }
 	}
 	if (!car) return;
+	// Free play that has only just started can put its own list over ours a moment later, or draw the old car while the new body still loads: an
+	// Octane's skin was on the Fennec from the garage (seen in the game, 2026-12-30). So both are looked at again, and put right a few times at most.
+	if (!match && !rebuildAt && t - lastSure > 250) {
+		lastSure = t;
+		if (!wrongBody()) wrongSince = 0; else if (!wrongSince) wrongSince = t;
+		const bool lost = again < TRIES && listLost();
+		if (lost || (again < TRIES && wrongSince && t - wrongSince > 900)) {
+			log(lost ? "the game put your own items back: put on again" : "still another car: built again");
+			again++;
+			wrongSince = 0;
+			tellGame();
+			rebuildAt = t + BUILD_WAIT_MS;
+		}
+	}
 	if (rebuildAt && t >= rebuildAt) { rebuildAt = 0; rebuildCar(); }
 	else if (mode == Mode::Edit && t - lastFreeze > 300) { lastFreeze = t; CarWrapper mine = gameWrapper->GetLocalCar(); mine.Stop(); mine.SetFrozen(1); }
 	if (!rebuildAt) {
 		const bool check = t - lastCheck > 300;
 		if (check) lastCheck = t;
-		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn(changed))) skinOn();
+		if (carMesh() != skinnedMesh || now.skin != skinWorn || (check && !stillOn(changed))) { if (match || again >= TRIES || !wrongBody()) skinOn(); }   // never on another car than it is made for
 		if (pending) { pending = false; doneN = now.n; lastTell = 0; }
 	}
 	if (t - lastTell > 1000) { lastTell = t; tell("ready"); }
@@ -338,7 +356,63 @@ void CareerGarage::rememberOwn() {
 		const auto list = products(team);
 		for (int i = 0; i < list.count; i++) { int32_t id = 0; if (!ue::read(reinterpret_cast<uintptr_t>(list.data + i), id)) { own[team].clear(); break; } own[team].push_back(id); }
 	}
+	if (mode != Mode::Match && !own[0].empty()) knowBody(own[0][SLOT_BODY]);
 	if (own[0].empty() && own[1].empty()) { ownPri = 0; if (mode != Mode::Match) log("the player's item list was not where it should be"); }   // a match's list can come a moment later
+}
+
+// the product a slot should have: what the hub asked for, else your own
+int32_t CareerGarage::wanted(const Wish& w, int team, int slot) {
+	if (slot == SLOT_BODY) return w.body > 0 ? w.body : own[team][slot];
+	const auto it = w.items.find(slot);
+	return it != w.items.end() ? it->second : own[team][slot];
+}
+
+// true: the game wrote its own list over ours, and ours is in it again
+bool CareerGarage::listLost() {
+	bool lost = false;
+	for (int team = 0; team < 2; team++) {
+		const auto list = products(team);
+		if (!list.count) continue;
+		std::vector<int32_t> there(list.count);
+		bool read = true;
+		for (int i = 0; i < list.count && read; i++) read = ue::read(reinterpret_cast<uintptr_t>(list.data + i), there[i]);
+		if (!read) continue;
+		// all of it is new: what is not ours in there is yours
+		if (there.size() != own[team].size()) { own[team] = there; lost = true; continue; }
+		if (there[SLOT_BODY] != wanted(now, team, SLOT_BODY)) {
+			for (int slot = 0; slot < list.count && slot < SLOTS_MAX; slot++) if (there[slot] != wanted(now, team, slot)) own[team][slot] = there[slot];
+			lost = true;
+			continue;
+		}
+		// your own item is back in a place of ours. Anything else there is the game's doing and stays.
+		for (int slot = 0; slot < list.count && slot < SLOTS_MAX; slot++) if (there[slot] != wanted(now, team, slot) && there[slot] == own[team][slot]) lost = true;
+	}
+	return lost && dress(now);
+}
+
+std::string CareerGarage::bodyThere() {
+	uintptr_t body = 0;
+	const uintptr_t mesh = carMesh();
+	return mesh && ue::read(mesh + CARMESH_BODY, body) && body ? narrow(ue::objectName(reinterpret_cast<void*>(body))) : "";
+}
+
+// Called while the car is still your own. Once known it stays: later the car can be a preset's that is about to go.
+void CareerGarage::knowBody(int32_t body) {
+	if (body <= 0 || body == ownBodyId) return;
+	CarWrapper car = gameWrapper->GetLocalCar();
+	const std::string there = bodyThere();
+	if (there.empty() || car.IsNull() || car.GetLoadoutBody() != body) return;
+	ownBody = there;
+	ownBodyId = body;
+}
+
+// The car on the field is another one than asked for. The game can name the new body while it still draws the old one, so what is drawn counts too.
+bool CareerGarage::wrongBody() {
+	CarWrapper car = gameWrapper->GetLocalCar();
+	const int there = car.IsNull() ? 0 : car.GetLoadoutBody();
+	if (now.body <= 0) return there > 0 && !own[0].empty() && !own[1].empty() && there != own[0][SLOT_BODY] && there != own[1][SLOT_BODY];   // your own can differ a side
+	if (there > 0 && there != now.body) return true;
+	return ownBodyId > 0 && now.body != ownBodyId && bodyThere() == ownBody;
 }
 
 // true: the car has to be built again
@@ -349,8 +423,7 @@ bool CareerGarage::dress(const Wish& w) {
 		const auto list = products(team);
 		if (!list.count || list.count != (int32_t)own[team].size()) continue;
 		for (int slot = 0; slot < list.count && slot < SLOTS_MAX; slot++) {
-			const auto it = w.items.find(slot);
-			const int32_t want = slot == SLOT_BODY ? (w.body > 0 ? w.body : own[team][slot]) : it != w.items.end() ? it->second : own[team][slot];
+			const int32_t want = wanted(w, team, slot);
 			int32_t there = 0;
 			if (!ue::read(reinterpret_cast<uintptr_t>(list.data + slot), there) || there == want) continue;
 			change = ue::write(list.data + slot, &want, sizeof(want)) || change;
