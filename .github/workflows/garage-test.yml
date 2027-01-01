@@ -14,10 +14,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Get the BakkesMod SDK, and the ImGui it draws its windows with
-        shell: bash
+        shell: pwsh
         run: |
           git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git sdk
-          unzip -q sdk/imgui_bm.zip -d sdk
+          Expand-Archive sdk\imgui_bm.zip sdk
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -46,7 +46,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          mkdir -p build && cp try/log.txt build/window-test.txt
+          mkdir -p build && cp try/log.txt build/window-test.txt || echo "it did not get that far" > build/window-test.txt
           [ "${{ steps.try.outcome }}" = success ] && cp out/CareerGarage.dll build/ || echo "no new DLL"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
