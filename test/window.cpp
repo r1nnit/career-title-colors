@@ -31,7 +31,7 @@ int main(int argc, char** v) {
 	MUST(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx))); ImGui_ImplDX11_Init(dev, ctx); screen(1600, 900);
 	io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX); frames(3); MUST(!window_.shown() && at(5, 5) == 0x0000ff);
 	window_.want(pipe, "0.4.0"); window_.want(pipe, "0.4.0");
-	EXPECT(100, 100, 0x0000ff); EXPECT(1500, 100, 0xff0000); EXPECT(1500, 500, 0x808000 | 0); MUST(window_.shown() && window_.trouble().empty());   // see-through on the left, red, then half-seen yellow over the game
+	EXPECT(100, 100, 0x0000ff); EXPECT(1500, 100, 0xff0000); EXPECT(1500, 500, 0x80807f); MUST(window_.shown() && window_.trouble().empty());   // see-through on the left, red, then half-seen yellow over the game
 	EXPECT(800, 850, 0x00ff00);                                       // only a small part was sent again
 	io.MousePos = ImVec2(800, 450); frames(2); io.MouseDown[0] = true; frames(2); io.MousePos = ImVec2(1600, 900); frames(2); io.MouseDown[0] = false; frames(2);
 	io.MousePos = ImVec2(400, 225); io.MouseWheel = -1.f; frame(); io.MouseWheel = 0; io.KeyCtrl = io.KeysDown[17] = io.KeysDown['A'] = true; frame(); io.KeysDown['A'] = io.KeysDown[17] = io.KeyCtrl = false; frame();
