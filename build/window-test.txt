@@ -1,0 +1,2 @@
+FAILED line 34: 1500,500 is 80807f, not 808000; 
+hello 0.4.0 1600 900 | shown | backspace 0 times
