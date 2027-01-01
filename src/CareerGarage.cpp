@@ -3,6 +3,7 @@
 //   wear.txt   hub -> game: what the car should wear, one "name=value" a line, "end" last
 //   view.txt   hub -> game: "<turn> <up> <zoom> ." while you drag the view in the hub
 //   now.txt    game -> hub: that this plugin is there, and the number of the change the car wears
+//   The editor's own page comes through a pipe wear.txt names: HubWindow.cpp
 //   own-body.txt   game -> hub: the body in your garage, and the one it was changed to (the hub reads your body from the car it sees)
 //   skins\<id>\body.png, mask.png, chassis.png   your own skins
 //   own-item-mod.txt   your BakkesMod item mod as it was, there only while the editor uses it (put back after a crash too)
@@ -15,7 +16,7 @@
 #include <sstream>
 #include <windows.h>
 
-#define VERSION "0.3.3"
+#define VERSION "0.4.0"
 BAKKESMOD_PLUGIN(CareerGarage, "Career Garage", VERSION, PLUGINTYPE_FREEPLAY)
 
 // Rocket League's layouts today. A wrong one reads as "not found" in the log (every read is guarded).
@@ -129,6 +130,8 @@ void CareerGarage::onUnload() {
 	gameWrapper->UnhookEventPost(CAMERA);
 	for (const char* f : { FRAME, REPLAY_ON, REPLAY_OFF, MATCH_END }) gameWrapper->UnhookEventPost(f);
 	if (mode != Mode::Off) close();
+	window.want("", VERSION);
+	if (menuOpen) cvarManager->executeCommand("togglemenu careergarage", false);
 	for (auto& l : loaded) keep(l.texture, false);
 	std::error_code ec;
 	std::filesystem::remove(folder / "now.txt", ec);
@@ -143,9 +146,23 @@ bool CareerGarage::hasCar() { CarWrapper car = gameWrapper->GetLocalCar(); retur
 
 // every frame, in the menu too
 void CareerGarage::idle() {
+	menu(mode == Mode::Edit && !now.window.empty());
 	if (mode != Mode::Off) { if (!belongs(mode)) close(); return; }
 	// after a crash: by now BakkesMod has read its own settings, so what is put back here stays
 	if (loadedAt && GetTickCount64() - loadedAt > 8000) { loadedAt = 0; ownItemModBack(); }
+}
+
+// BakkesMod knows only "the other way round"
+void CareerGarage::menu(bool open) {
+	const unsigned long long t = GetTickCount64();
+	if (mode == Mode::Edit) window.want(now.window, VERSION);
+	if (open) {
+		const std::string why = window.shown() ? "on screen" : window.trouble();
+		if (!why.empty() && why != windowSaid) { windowSaid = why; log("window: " + why); lastTell = 0; }
+	}
+	if (open == menuOpen || (lastMenu && t - lastMenu < 1000)) return;
+	lastMenu = t;
+	cvarManager->executeCommand("togglemenu careergarage", false);
 }
 
 // every frame of the camera
@@ -165,7 +182,7 @@ void CareerGarage::look() {
 	if (mode != want) open(want);
 	if (mode == Mode::Edit) readView();
 
-	if (read && w.n == now.n) { now.time = w.time; now.aside = w.aside; }
+	if (read && w.n == now.n) { now.time = w.time; now.aside = w.aside; now.window = w.window; }
 	// also for a new player: the next game of a series, free play started again
 	if ((read && w.n != now.n) || myPri() != ownPri) {
 		if (read) now = w;
@@ -214,7 +231,7 @@ void CareerGarage::tell(const char* state) {
 	int32_t body = 0;
 	if (list.count > 0) ue::read(reinterpret_cast<uintptr_t>(list.data), body);
 	std::ofstream out(folder / "now.txt", std::ios::trunc);
-	out << "version=" VERSION "\nstate=" << state << "\nmode=" << (mode == Mode::Edit ? "edit" : mode == Mode::Stay ? "stay" : mode == Mode::Match ? "match" : "off") << "\nn=" << doneN << "\ntime=" << (long long)std::time(nullptr) << "\nbody=" << body << "\nend\n";
+	out << "version=" VERSION "\nstate=" << state << "\nmode=" << (mode == Mode::Edit ? "edit" : mode == Mode::Stay ? "stay" : mode == Mode::Match ? "match" : "off") << "\nn=" << doneN << "\ntime=" << (long long)std::time(nullptr) << "\nbody=" << body << "\nwindow=" << (window.shown() ? 1 : 0) << "\nend\n";
 }
 
 bool CareerGarage::readWish(Wish& out) {
@@ -232,6 +249,7 @@ bool CareerGarage::readWish(Wish& out) {
 		else if (key == "n") out.n = whole(value);
 		else if (key == "time") out.time = whole(value);
 		else if (key == "body") out.body = (int)whole(value);
+		else if (key == "window") out.window = plainName(value) && value.find(' ') == std::string::npos ? value : "";
 		else if (key == "skin") out.skin = plainName(value) ? value : "";
 		else if (key == "code") { if (value.size() < 1000 && value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-") == std::string::npos) out.code = value; }
 		else if (key == "items" || key == "paints") {
@@ -284,6 +302,8 @@ void CareerGarage::close() {
 	skinLogged.clear();
 	skinnedMesh = 0;
 	mode = Mode::Off;
+	window.want("", VERSION);
+	windowSaid.clear();
 	pending = false;
 	rebuildAt = paintsAt = 0;
 	ownPri = 0;

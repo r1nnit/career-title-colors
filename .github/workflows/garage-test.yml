@@ -13,8 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get the BakkesMod SDK
-        run: git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git sdk
+      - name: Get the BakkesMod SDK, and the ImGui it draws its windows with
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git sdk
+          unzip -q sdk/imgui_bm.zip -d sdk
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -22,15 +25,31 @@ jobs:
       - name: Build
         shell: cmd
         run: |
-          mkdir out
-          cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /I sdk\include src\ue.cpp src\CareerGarage.cpp /Fo:out\ /Fe:out\CareerGarage.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib
+          mkdir out try
+          cl /nologo /LD /std:c++17 /EHsc /O2 /MD /W3 /DNDEBUG /DNOMINMAX /I sdk\include /I sdk\imgui src\ue.cpp src\HubWindow.cpp src\CareerGarage.cpp sdk\imgui\imgui.cpp sdk\imgui\imgui_draw.cpp sdk\imgui\imgui_widgets.cpp /Fo:out\ /Fe:out\CareerGarage.dll /link sdk\lib\pluginsdk.lib psapi.lib user32.lib d3d11.lib > try\log.txt 2>&1
+          set code=%errorlevel%
+          type try\log.txt
+          exit /b %code%
 
-      - name: Save the DLL on this branch
+      - name: Try the editor's window with real Windows graphics
+        id: try
+        shell: cmd
+        run: |
+          cl /nologo /std:c++17 /EHsc /O2 /MD /W3 /DNOMINMAX /I src /I sdk\imgui test\window.cpp src\HubWindow.cpp sdk\imgui\imgui.cpp sdk\imgui\imgui_draw.cpp sdk\imgui\imgui_widgets.cpp sdk\imgui\imgui_impl_dx11.cpp /Fo:try\ /Fe:try\window.exe /link user32.lib d3d11.lib d3dcompiler.lib > try\log.txt 2>&1
+          if errorlevel 1 (type try\log.txt & exit /b 1)
+          node test\window.js try\window.exe try > try\log.txt 2>&1
+          set code=%errorlevel%
+          type try\log.txt
+          exit /b %code%
+
+      - name: Save the DLL on this branch, or what went wrong
+        if: always()
         shell: bash
         run: |
-          mkdir -p build && cp out/CareerGarage.dll build/
+          mkdir -p build && cp try/log.txt build/window-test.txt
+          [ "${{ steps.try.outcome }}" = success ] && cp out/CareerGarage.dll build/ || echo "no new DLL"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f build/CareerGarage.dll
+          git add -f build/CareerGarage.dll build/window-test.txt
           git diff --cached --quiet || git commit -m "Build of ${GITHUB_SHA::7}"
           git push origin HEAD:garage-test

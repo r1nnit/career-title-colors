@@ -28,7 +28,8 @@ struct CameraWrapper : Base { CameraWrapper(uintptr_t a) { memory_address = a; }
 struct GameWrapper;
 struct CVar { std::string v; };
 struct CVarWrapper { CVar* c; std::string getStringValue() { return c->v; } bool getBoolValue() { return c->v == "1"; } void setValue(std::string s) { c->v = s; } void setValue(int i) { c->v = std::to_string(i); } explicit operator bool() { return c; } };
-struct CVarManagerWrapper { std::map<std::string, std::function<void(std::vector<std::string>)>> cmd; std::string all; std::map<std::string, CVar> cvars; CVarWrapper getCvar(std::string n) { return { cvars.count(n) ? &cvars[n] : nullptr }; } void log(const std::string& m) { all += m + "\n"; std::cout << m << "\n"; }
+extern int MENU; extern std::function<void()> ONMENU;
+struct CVarManagerWrapper { void executeCommand(std::string c, bool) { if (c == "togglemenu careergarage") { MENU ^= 1; ONMENU(); } } std::map<std::string, std::function<void(std::vector<std::string>)>> cmd; std::string all; std::map<std::string, CVar> cvars; CVarWrapper getCvar(std::string n) { return { cvars.count(n) ? &cvars[n] : nullptr }; } void log(const std::string& m) { all += m + "\n"; std::cout << m << "\n"; }
   void registerNotifier(std::string n, std::function<void(std::vector<std::string>)> f, std::string, unsigned char) { cmd[n] = f; } };
 extern uintptr_t CAR; extern bool FREEPLAY, INGAME, ONLINE;
 struct GameWrapper { std::filesystem::path dir; std::function<void(ActorWrapper, void*, std::string)> hook; std::multimap<double, std::function<void(GameWrapper*)>> later; double now = 0;

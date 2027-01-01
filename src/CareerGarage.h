@@ -4,6 +4,8 @@
 // Never in an online game, and only you see it. Afterwards everything is as it was.
 #pragma once
 #include "bakkesmod/plugin/bakkesmodplugin.h"
+#include "bakkesmod/plugin/pluginwindow.h"
+#include "HubWindow.h"
 #include "ue.h"
 #include <filesystem>
 #include <map>
@@ -27,12 +29,23 @@ struct Wish {
 	bool saysPaints = false;                 // the hub named the paints: slot -> paint, 0 for an item that has none
 	std::map<int, int> paints;
 	std::string code, skin;                  // BakkesMod's item mod code (paints and colours); a folder in garage\skins
+	std::string window;                      // the pipe the editor's page comes through (HubWindow.h); empty: the hub shows it over the game
 };
 
-class CareerGarage : public BakkesMod::Plugin::BakkesModPlugin {
+class CareerGarage : public BakkesMod::Plugin::BakkesModPlugin, public BakkesMod::Plugin::PluginWindow {
 public:
 	void onLoad() override;
 	void onUnload() override;
+
+	// the editor's page, as a window of BakkesMod's: that way it is drawn in the game, and the game gets no clicks or keys meanwhile
+	void Render() override { window.render(); }
+	std::string GetMenuName() override { return "careergarage"; }
+	std::string GetMenuTitle() override { return "Career Garage"; }
+	void SetImGuiContext(uintptr_t ctx) override { HubWindow::context(ctx); }
+	bool ShouldBlockInput() override { return window.shown(); }
+	bool IsActiveOverlay() override { return false; }
+	void OnOpen() override { menuOpen = true; }
+	void OnClose() override { menuOpen = false; }
 
 private:
 	void log(const std::string& m);
@@ -47,6 +60,7 @@ private:
 	bool readWish(Wish& out);
 	void open(Mode m);
 	void close();
+	void menu(bool open);
 	void noteOwnBody();
 	void placeCamera(CameraWrapper camera);
 	void readView();
@@ -89,6 +103,11 @@ private:
 	void forget(std::vector<Changed>& on);
 	void put(uintptr_t material, uintptr_t texture, bool (*fits)(const std::string&), std::vector<Changed>& to);
 	void info();
+
+	HubWindow window;
+	std::atomic<bool> menuOpen{ false };
+	unsigned long long lastMenu = 0;
+	std::string windowSaid;                  // what the log last said about it
 
 	Mode mode = Mode::Off;
 	bool ready = false, pending = false;

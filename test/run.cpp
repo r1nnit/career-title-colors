@@ -5,6 +5,8 @@
 #include <fstream>
 #include <windows.h>
 unsigned long long TICK = 1000; uintptr_t CAR = 0, PRI = 0; bool FREEPLAY = true, INGAME = false, ONLINE = false; int CARBODY = 0; int FROZEN = -1; int SLOW = 0;
+int MENU = 0; std::function<void()> ONMENU; bool SHOWN = false; std::string PIPE, TROUBLE;   // BakkesMod's window, and ours in it (the real one: window.cpp)
+HubWindow::~HubWindow() {} void HubWindow::context(uintptr_t) {} void HubWindow::render() {} std::string HubWindow::trouble() { return TROUBLE; } void HubWindow::want(const std::string& n, const std::string&) { if (n != PIPE) { PIPE = n; drawn = joined = false; } if (SHOWN && !n.empty()) drawn = joined = true; }
 struct Obj { alignas(8) uint8_t b[0xA00] = {}; std::wstring cls, name; };
 std::map<uintptr_t, Obj*> all; std::vector<uintptr_t> table; std::map<std::wstring, uintptr_t> classes; std::map<uintptr_t, std::pair<std::string, std::string>> PLAYERS; std::map<uintptr_t, uintptr_t> DRIVERS; std::vector<std::wstring> names{ L"None" };
 template <class T> void put(uintptr_t o, size_t at, T v) { memcpy((void*)(o + at), &v, sizeof v); }
@@ -64,7 +66,7 @@ int main(int, char** v) {
   png("skins/full/body.png", 1024); png("skins/full/mask.png", 512); png("skins/full/chassis.png", 256); png("skins/one/body.png", 2048);
   long long n = 0; auto wishes = [&](std::string mode, std::string more, long long ago = 0) { file("wear.txt", "v=1\nmode=" + mode + "\naside=38\nn=" + std::to_string(++n) + "\ntime=" + std::to_string(time(nullptr) - ago) + "\n" + more + "end\n"); };
   auto wish = [&](std::string more, bool on = true, long long ago = 0) { wishes(on ? "edit" : "off", more, ago); };
-  CareerGarage p; auto& g = *p.gameWrapper; auto& cv = p.cvarManager->cvars; g.dir = v[1]; cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
+  CareerGarage p; ONMENU = [&] { if (MENU) p.OnOpen(); else p.OnClose(); }; auto& g = *p.gameWrapper; auto& cv = p.cvarManager->cvars; g.dir = v[1]; cv["cl_itemmod_enabled"].v = "0"; cv["cl_itemmod_code"].v = "MINE";
   PRI = make(L"PRI_TA", L"me"); for (int i = 0; i < 22; i++) blue[i] = orange[i] = 100 + i; orange[0] = 77;
   put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 }); buildCar(); auto cam = make(L"Camera_TA", L"cam");
   file("own-item-mod.txt", "1\tCRASHED\nend\n");
@@ -77,6 +79,9 @@ int main(int, char** v) {
   wish(""); run(1); CHECK(FROZEN == 1 && respawns == 0 && said("state") == "ready" && said("n") == "1" && said("body") == "100"); Vector a = view().location; run(1); CHECK(view().location.X != a.X); CHECK(std::abs(std::hypot(std::hypot(view().location.X - 100, view().location.Y - 200), view().location.Z - 32) - 330) < 2);
   // body, items, paints: one new car, and the answer only once it is there
   wish("body=4284\nitems=1:0,2:55\ncode=ABC+/=\n"); run(0.3); CHECK(respawns == 0 && said("n") == "1" && blue[0] == 4284); run(0.6); CHECK(respawns == 1 && said("n") == "2" && blue[0] == 4284 && orange[0] == 4284 && blue[1] == 0 && orange[2] == 55 && blue[3] == 103); CHECK(cv["cl_itemmod_code"].v == "ABC+/=" && cv["cl_itemmod_enabled"].v == "1" && text("own-item-mod.txt") == "0\tMINE\nend\n");
+  // the editor's page in the game: BakkesMod's window opens for it, keeps your clicks once it is on screen, comes back when it was closed, and goes with the editor
+  { const std::string look = "body=4284\nitems=1:0,2:55\ncode=ABC+/=\n"; CHECK(MENU == 0 && PIPE == ""); wish(look + "window=rlcm-garage-12ab\n"); run(0.5); CHECK(MENU == 1 && PIPE == "rlcm-garage-12ab" && !p.ShouldBlockInput()); TROUBLE = "no graphics device"; run(0.3); CHECK(p.cvarManager->all.find("window: no graphics device") != std::string::npos);
+    SHOWN = true; run(1.5); CHECK(p.ShouldBlockInput() && said("window") == "1" && respawns == 1); MENU = 0; p.OnClose(); run(1.5); CHECK(MENU == 1); wish(look + "window=..\\x\n"); run(1.5); CHECK(PIPE == "" && MENU == 0); wish(look + "window=b\n"); run(1.2); CHECK(MENU == 1); wish(look); run(1.5); CHECK(MENU == 0 && !p.ShouldBlockInput() && said("window") == "0" && respawns == 1); TROUBLE = ""; SHOWN = false; }
   // pointing across several items: one new car for the last
   for (int i = 0; i < 4; i++) { wish("body=4284\nitems=1:0,2:" + std::to_string(60 + i) + "\ncode=ABC\n"); run(0.15); } run(1); CHECK(respawns == 2 && blue[2] == 63);
   // a skin: no new car, each picture in its place; another; none
@@ -90,7 +95,7 @@ int main(int, char** v) {
   // closed: everything as it was
   wish("", false); run(1); CHECK(blue[0] == 100 && orange[0] == 77 && blue[1] == 101 && blue[2] == 102 && FROZEN == 0 && cv["cl_itemmod_code"].v == "MINE" && cv["cl_itemmod_enabled"].v == "0" && !fs::exists(dir / "own-item-mod.txt") && !fs::exists(dir / "now.txt")); int cars = respawns; run(2); CHECK(respawns == cars && cars == 5);
   // the hub closed or crashed; free play left with the editor open: the settings go back at once
-  wish("items=2:9\ncode=Z\n"); run(1); CHECK(blue[2] == 9); wish("items=2:9\ncode=Z\n", true, 30); run(1); CHECK(blue[2] == 102 && cv["cl_itemmod_code"].v == "MINE");
+  wish("items=2:9\ncode=Z\n"); run(1); CHECK(blue[2] == 9); wish("items=2:9\ncode=Z\n", true, 30); run(1); CHECK(blue[2] == 102 && cv["cl_itemmod_code"].v == "MINE"); wish("window=c\n"); run(1.5); CHECK(MENU == 1); wish("window=c\n", false); run(1.5); CHECK(MENU == 0 && PIPE == "");
   wish("items=2:9\ncode=Z\nskin=one\n"); run(1); CHECK(cv["cl_itemmod_code"].v == "Z"); FREEPLAY = false; CAR = 0; run(0.2); CHECK(cv["cl_itemmod_code"].v == "MINE" && !fs::exists(dir / "now.txt")); buildCar(); cars = respawns; run(1); CHECK(respawns == cars && dressed() == "");
   FREEPLAY = true; for (int i = 0; i < 22; i++) blue[i] = orange[i] = 200 + i; PRI = make(L"PRI_TA", L"me2"); put(PRI, 0x5C8, ue::TArray<int32_t>{ blue, 22, 22 }); put(PRI, 0x5D8, ue::TArray<int32_t>{ orange, 22, 22 });
   wish("items=2:9\n"); run(1); CHECK(blue[2] == 9 && blue[3] == 203); p.cvarManager->cmd["garage_info"]({}); g.now = 0; CHECK(text("info.txt").find("MIC_Chassis") != std::string::npos);
